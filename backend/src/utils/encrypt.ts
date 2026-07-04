@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import dotenv from "dotenv";
 
-dotenv.config();
+dotenv.config({ quiet: true });
 
 const algorithm = 'aes-256-gcm';
 console.log("KEY:", process.env.ENCRYPTION_KEY);

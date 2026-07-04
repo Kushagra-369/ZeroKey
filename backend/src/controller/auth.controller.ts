@@ -13,7 +13,7 @@ import { successResponse, errorResponse } from '../utils/response';
 import { encrypt } from '../utils/encrypt';
 import { AuthRequest } from '../types';
 import dotenv from "dotenv";
-dotenv.config();
+dotenv.config({ quiet: true });
 
 // ==================== EMAIL CONFIG ====================
 const transporter = nodemailer.createTransport({
