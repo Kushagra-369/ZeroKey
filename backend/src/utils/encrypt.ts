@@ -20,5 +20,5 @@ export const encrypt = (text: string) => {
     encrypted,
     iv: iv.toString('hex'),
     authTag: authTag.toString('hex')
-  };
+  }; 
 };

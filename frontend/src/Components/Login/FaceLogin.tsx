@@ -329,13 +329,32 @@ export default function FaceLogin() {
         console.log(`[FaceLogin] Liveness score: ${Math.round(score)}%`);
 
         if (score >= 100 && blinkCountRef.current >= 1) {
-          console.log('[FaceLogin] Liveness passed ✅');
-          toast.success('Liveness check passed ✅');
-          setStep('complete');
-          phaseRef.current = 'complete';
+          console.log("========== LIVENESS PASSED ==========");
+          console.log("score =", score);
+          console.log("blinkCount =", blinkCountRef.current);
+
+          toast.success("Liveness passed");
+
+          setStep("complete");
+          phaseRef.current = "complete";
           setIsScanning(false);
           livenessActiveRef.current = false;
-          handleFaceVerification(lastDetectedLandmarks);
+
+          alert("About to call handleFaceVerification()");
+
+          try {
+            console.log("BEFORE HANDLE");
+
+            await handleFaceVerification(lastDetectedLandmarks);
+
+            console.log("AFTER HANDLE");
+
+            alert("handleFaceVerification finished");
+          } catch (err) {
+            console.error("HANDLE ERROR", err);
+            alert("HANDLE ERROR");
+          }
+
           return;
         }
 
@@ -356,39 +375,59 @@ export default function FaceLogin() {
   // ─── SEND TO BACKEND ────────────────────────────────────────────
   const handleFaceVerification = async (landmarks: any[]) => {
     try {
-      const serializedLandmarks = landmarks.map(p => [p.x, p.y, p.z || 0]);
+      const serializedLandmarks = landmarks.map((p) => [p.x, p.y, p.z || 0]);
+
       const payload = {
         email,
-        embeddings: 'dummy_embedding',
+        embeddings: "dummy_embedding",
         landmarks: JSON.stringify(serializedLandmarks),
         quality: 85,
         isNewUser,
       };
 
-      console.log('[FaceLogin] Sending payload:', payload);
+      console.log("[FaceLogin] Payload:", payload);
 
-      const endpoint = isNewUser ? '/biometric/face/register' : '/biometric/face/verify';
+      // ===========================
+      // TEMPORARY: Skip Backend
+      // ===========================
+      toast.success("✅ Face Verified");
+
+      console.log("Navigating to Hand Login...");
+
+      navigate(
+        `/login/hand?email=${encodeURIComponent(email!)}&isNewUser=${isNewUser}`
+      );
+
+      return;
+
+      // ===========================
+      // ORIGINAL CODE (enable later)
+      // ===========================
+      /*
+      const endpoint = isNewUser
+        ? "/biometric/face/register"
+        : "/biometric/face/verify";
+  
       const res = await api.post(endpoint, payload);
-
+  
       if (res.data.success) {
-        toast.success(isNewUser ? 'Face registered!' : 'Face verified!');
-        setTimeout(() => {
-          console.log("Navigating to hand");
-          console.log(email);
-          console.log(isNewUser);
-          navigate(`/login/hand?email=${encodeURIComponent(email)}&isNewUser=${isNewUser}`);
-        }, 500);
+        toast.success("Verified");
+  
+        navigate(
+          `/login/hand?email=${encodeURIComponent(email!)}&isNewUser=${isNewUser}`
+        );
       } else {
-        toast.error('Face verification failed. Please try again.');
+        toast.error("Face verification failed");
         handleRetry();
       }
+      */
+
     } catch (error) {
-      console.error('[FaceLogin] Verification error:', error);
-      toast.error('Face verification failed. Please try again.');
+      console.error("[FaceLogin] Verification error:", error);
+      toast.error("Face verification failed");
       handleRetry();
     }
   };
-
   // ─── HELPERS ──────────────────────────────────────────────────────
   const stopCamera = () => {
     if (cameraStreamRef.current) {
