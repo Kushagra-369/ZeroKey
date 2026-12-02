@@ -1,0 +1,48 @@
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: #555b58;
+}
+
+.vault-screen {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse at center, #9da39f 0%, #777e7a 48%, #424946 100%);
+}
+
+.vault-experience,
+.vault-interior {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.vault-experience canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: manipulation;
+  cursor: default;
+}
+
+.vault-interior {
+  overflow-y: auto;
+  background: #080e0c;
+}
