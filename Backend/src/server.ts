@@ -4,9 +4,9 @@ import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import dotenv from "dotenv";
-import { Pool } from "pg";
 import http from "http";
-
+import authRoutes from "./routes/auth.routes";
+import { db } from "./database/connection";
 dotenv.config();
 
 const app = express();
@@ -16,16 +16,7 @@ const PORT = Number(process.env.PORT) || 5000;
 // POSTGRESQL CONNECTION
 // ==========================================
 
-export const db = new Pool({
-  host: process.env.PGHOST || "localhost",
-  port: Number(process.env.PGPORT) || 5432,
-  database: process.env.PGDATABASE,
-  user: process.env.PGUSER,
-  password: process.env.PGPASSWORD,
-  max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 5000,
-});
+
 
 db.on("error", (error) => {
   console.error("[DATABASE] Unexpected idle client error:", error.message);
@@ -147,6 +138,8 @@ app.use(
 
 const server = http.createServer(app);
 
+app.use("/api/auth", authRoutes);
+
 async function startServer() {
   try {
     await db.query("SELECT 1");
@@ -167,6 +160,8 @@ async function startServer() {
     process.exit(1);
   }
 }
+
+
 
 // ==========================================
 // GRACEFUL SHUTDOWN
