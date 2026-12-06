@@ -3,6 +3,7 @@ import { Request, Response } from "express";
 import { db } from "../database/connection";
 import { ChallengeModel } from "../models/challenge.model";
 import { AuthEventModel } from "../models/auth-event.model";
+import { ApprovalModel } from "../models/approval.model";
 import { verify } from "crypto";
 
 // ==========================================
@@ -262,14 +263,49 @@ export class AuthController {
       if (!verified) {
         return res.status(401).json({
           success: false,
-          message: "Challenge verification failed or already processed."
+          message: "Challenge verification failed or already processed.",
         });
       }
 
-      if (!verified) {
-        return res.status(401).json({
+      // Find every active trusted phone belonging to this user.
+      const trustedPhones = await db.query(
+        `SELECT id
+         FROM devices
+         WHERE user_id = $1
+           AND id != $2
+           AND device_status = 'active'
+           AND key_algorithm = 'ECDSA-P256'`,
+        [user_id, device_id]
+      );
+
+      if (trustedPhones.rows.length === 0) {
+        return res.status(409).json({
           success: false,
-          message: "Challenge could not be consumed.",
+          message: "No active trusted phone is registered.",
+        });
+      }
+
+      // Create one approval request per trusted phone.
+      const approvalRequests = [];
+
+      for (const phone of trustedPhones.rows) {
+        const approval = await ApprovalModel.create({
+          challenge_id,
+          approver_device_id: phone.id,
+        });
+
+        if (approval) {
+          approvalRequests.push({
+            approval_id: approval.id,
+            approver_device_id: phone.id,
+          });
+        }
+      }
+
+      if (approvalRequests.length === 0) {
+        return res.status(409).json({
+          success: false,
+          message: "Could not create trusted-phone approval requests.",
         });
       }
 
@@ -290,6 +326,7 @@ export class AuthController {
           device_verified: true,
           challenge_consumed: false,
           next_step: "trusted_device_approval",
+          approval_requests: approvalRequests,
         },
       });
 

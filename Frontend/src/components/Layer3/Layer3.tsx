@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import type { Identity } from "../Layer1/Layer1";
 
@@ -7,7 +7,16 @@ type Layer3Props = {
     mode: "signup" | "login";
     identity: Identity;
     challengeId?: string;
+    approvalRequests?: {
+        approval_id: string;
+        approver_device_id: string;
+    }[];
     onSign: (message: string) => Promise<string>;
+    onLoginComplete: (session: {
+        token: string;
+        session_id: string;
+        expires_at: string;
+    }) => void;
 };
 
 const API_BASE = (
@@ -55,16 +64,78 @@ const colors = {
     error: "#FF7777",
 };
 
+type ApprovalStatusResponse = {
+    approval_id: string;
+    status: "pending" | "approved" | "rejected" | "expired";
+};
+
+type FinalChallengeResponse = {
+    approval_id: string;
+    challenge: string;
+    expires_at: string;
+};
+
+type FinalLoginResponse = {
+    session_id: string;
+    token: string;
+    expires_at: string;
+};
+
+function base64url(data: ArrayBuffer): string {
+    const bytes = new Uint8Array(data);
+    let binary = "";
+
+    bytes.forEach((byte) => {
+        binary += String.fromCharCode(byte);
+    });
+
+    return btoa(binary)
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/g, "");
+}
+
+async function getApprovalStatus(
+    approvalId: string,
+    deviceId: string,
+    signal: AbortSignal
+): Promise<ApprovalStatusResponse> {
+    const params = new URLSearchParams({ device_id: deviceId });
+
+    const response = await fetch(
+        `${API_BASE}/auth/approvals/${encodeURIComponent(approvalId)}/status?${params}`,
+        { method: "GET", signal }
+    );
+
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok || !result.success) {
+        throw new Error(result.message || "Could not check approval status.");
+    }
+
+    return result.data as ApprovalStatusResponse;
+}
+
 export default function Layer3({
     mode,
     identity,
     challengeId,
+    approvalRequests,
     onSign,
+    onLoginComplete,
 }: Layer3Props) {
     const [qrPayload, setQrPayload] = useState("");
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState("");
     const [status, setStatus] = useState("");
+
+    const approvalAbortRef = useRef<AbortController | null>(null);
+
+    useEffect(() => {
+        return () => {
+            approvalAbortRef.current?.abort();
+        };
+    }, []);
 
     async function startPhonePairing() {
         setLoading(true);
@@ -126,6 +197,176 @@ export default function Layer3({
             );
         } finally {
             setLoading(false);
+        }
+    }
+
+    async function startLoginApproval() {
+        setLoading(true);
+        setError("");
+        setStatus("");
+        setQrPayload("");
+
+        approvalAbortRef.current?.abort();
+
+        const controller = new AbortController();
+        approvalAbortRef.current = controller;
+
+        try {
+            if (!challengeId || !approvalRequests?.length) {
+                throw new Error("No trusted phone is available for approval.");
+            }
+
+            const request = approvalRequests[0];
+            const approvalId = request.approval_id;
+
+            const payload = JSON.stringify({
+                type: "ZEROKEY_LOGIN_APPROVAL",
+                version: 1,
+                api_url: API_BASE,
+                approval_id: approvalId,
+                challenge_id: challengeId,
+                user_id: identity.user_id,
+                laptop_device_id: identity.device_id,
+                approver_device_id: request.approver_device_id,
+            });
+
+            setQrPayload(payload);
+            setStatus("Scan the QR with your trusted phone and approve using biometrics.");
+
+            // Wait for phone approval.
+            let approved = false;
+
+            for (let attempt = 0; attempt < 180; attempt++) {
+                if (controller.signal.aborted) return;
+
+                const result = await getApprovalStatus(
+                    approvalId,
+                    identity.device_id,
+                    controller.signal
+                );
+
+                if (result.status === "approved") {
+                    approved = true;
+                    break;
+                }
+
+                if (result.status === "rejected") {
+                    throw new Error("Login request was rejected on your phone.");
+                }
+
+                if (result.status === "expired") {
+                    throw new Error("Login approval has expired. Generate a new QR.");
+                }
+
+                setStatus("Waiting for trusted phone approval...");
+
+                await new Promise<void>((resolve, reject) => {
+                    const timer = window.setTimeout(resolve, 2000);
+
+                    controller.signal.addEventListener(
+                        "abort",
+                        () => {
+                            window.clearTimeout(timer);
+                            reject(new DOMException("Aborted", "AbortError"));
+                        },
+                        { once: true }
+                    );
+                });
+            }
+
+            if (!approved) {
+                throw new Error("Approval timed out. Please generate a new QR.");
+            }
+
+            if (controller.signal.aborted) return;
+
+            setStatus("Phone approved. Verifying laptop identity...");
+
+            // Request final challenge.
+            const nonceBytes = crypto.getRandomValues(new Uint8Array(32));
+            const nonce = base64url(nonceBytes.buffer as ArrayBuffer);
+
+            const challengeRequestMessage = JSON.stringify([
+                "ZEROKey-FINAL-CHALLENGE-REQUEST-v1",
+                approvalId,
+                challengeId,
+                identity.user_id,
+                identity.device_id,
+                nonce,
+                "login",
+                "request_final_challenge",
+            ]);
+
+            const challengeRequestSignature = await onSign(
+                challengeRequestMessage
+            );
+
+            const finalChallenge = await apiRequest<FinalChallengeResponse>(
+                `/auth/login/final-challenge/${approvalId}`,
+                {
+                    device_id: identity.device_id,
+                    nonce,
+                    signature: challengeRequestSignature,
+                }
+            );
+
+            if (controller.signal.aborted) return;
+
+            setStatus("Final challenge received. Completing secure login...");
+
+            // Sign final login confirmation.
+            const finalLoginMessage = JSON.stringify([
+                "ZEROKey-FINAL-LOGIN-v1",
+                approvalId,
+                challengeId,
+                identity.user_id,
+                identity.device_id,
+                finalChallenge.challenge,
+                "login",
+                "confirm",
+            ]);
+
+            const finalSignature = await onSign(finalLoginMessage);
+
+            const finalLogin = await apiRequest<FinalLoginResponse>(
+                `/auth/login/finalize/${approvalId}`,
+                {
+                    challenge: finalChallenge.challenge,
+                    signature: finalSignature,
+                }
+            );
+
+            if (controller.signal.aborted) return;
+
+            if (
+                !finalLogin.token ||
+                !finalLogin.session_id ||
+                !finalLogin.expires_at
+            ) {
+                throw new Error("Backend returned an incomplete login session.");
+            }
+
+            setStatus("Login successful. Opening your ZeroKey vault...");
+
+            onLoginComplete(finalLogin);
+        } catch (err) {
+            if (
+                err instanceof DOMException &&
+                err.name === "AbortError"
+            ) {
+                return;
+            }
+
+            setError(
+                err instanceof Error
+                    ? err.message
+                    : "Login verification failed."
+            );
+        } finally {
+            if (approvalAbortRef.current === controller) {
+                approvalAbortRef.current = null;
+                setLoading(false);
+            }
         }
     }
 
@@ -229,36 +470,64 @@ export default function Layer3({
                                 ◈
                             </div>
 
-                            <h2
-                                style={{
-                                    color: colors.white,
-                                    fontSize: "20px",
-                                    margin: "0 0 10px",
-                                }}
-                            >
+                            <h2 style={{ color: colors.white, fontSize: "20px", margin: "0 0 10px" }}>
                                 Login Verification
                             </h2>
 
-                            <p
-                                style={{
-                                    color: colors.muted,
-                                    fontSize: "13px",
-                                    lineHeight: 1.7,
-                                    overflowWrap: "anywhere",
-                                }}
-                            >
-                                Challenge ID: {challengeId || "Unavailable"}
+                            <p style={{ color: colors.muted, fontSize: "13px", lineHeight: 1.7 }}>
+                                Scan this QR using your trusted ZeroKey phone.
                             </p>
 
-                            <p
-                                style={{
-                                    color: colors.emerald,
-                                    fontSize: "13px",
-                                    marginTop: "20px",
-                                }}
-                            >
-                                Phone approval flow is not connected yet.
-                            </p>
+                            {!qrPayload && (
+                                <button
+                                    onClick={startLoginApproval}
+                                    disabled={loading}
+                                    style={{
+                                        width: "100%",
+                                        marginTop: "18px",
+                                        padding: "15px 20px",
+                                        border: "none",
+                                        borderRadius: "12px",
+                                        background: colors.emerald,
+                                        color: colors.background,
+                                        fontSize: "13px",
+                                        fontWeight: 800,
+                                        cursor: loading ? "not-allowed" : "pointer",
+                                        opacity: loading ? 0.7 : 1,
+                                    }}
+                                >
+                                    {loading ? "GENERATING..." : "GENERATE LOGIN QR"}
+                                </button>
+                            )}
+
+                            {qrPayload && (
+                                <div>
+                                    <div style={{
+                                        display: "inline-flex",
+                                        padding: "16px",
+                                        background: "#FFFFFF",
+                                        borderRadius: "16px",
+                                        marginTop: "18px",
+                                    }}>
+                                        <QRCodeSVG
+                                            value={qrPayload}
+                                            size={230}
+                                            level="H"
+                                            includeMargin
+                                        />
+                                    </div>
+
+                                    <p style={{
+                                        color: colors.emerald,
+                                        fontSize: "13px",
+                                        fontWeight: 600,
+                                        marginTop: "20px",
+                                        lineHeight: 1.6,
+                                    }}>
+                                        {status}
+                                    </p>
+                                </div>
+                            )}
                         </>
                     ) : (
                         <>

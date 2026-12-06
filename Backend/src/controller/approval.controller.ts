@@ -30,8 +30,10 @@ function decodeSignature(value: unknown): Buffer | null {
 
   const signature = Buffer.from(value, "base64url");
 
+  // ECDSA DER signatures have variable length.
   if (
-    signature.length !== 64 ||
+    signature.length < 8 ||
+    signature.length > 128 ||
     signature.toString("base64url") !== value
   ) {
     return null;
@@ -41,34 +43,35 @@ function decodeSignature(value: unknown): Buffer | null {
 }
 
 // Supports PEM and raw Base64 Ed25519 public keys.
-function getEd25519PublicKey(value: string) {
+function getPhonePublicKey(value: string) {
   if (typeof value !== "string") {
-    throw new Error("Invalid public key");
+    throw new Error("Invalid phone public key");
   }
 
-  if (value.includes("BEGIN PUBLIC KEY")) {
-    return createPublicKey(value);
-  }
-
-  const raw = Buffer.from(value, "base64");
+  const der = Buffer.from(value, "base64url");
 
   if (
-    raw.length !== 32 ||
-    raw.toString("base64") !== value
+    der.length < 64 ||
+    der.length > 2000 ||
+    der.toString("base64url") !== value
   ) {
-    throw new Error("Unsupported public key format");
+    throw new Error("Invalid phone public key encoding");
   }
 
-  const prefix = Buffer.from(
-    "302a300506032b6570032100",
-    "hex"
-  );
-
-  return createPublicKey({
-    key: Buffer.concat([prefix, raw]),
+  const publicKey = createPublicKey({
+    key: der,
     format: "der",
     type: "spki",
   });
+
+  if (
+    publicKey.asymmetricKeyType !== "ec" ||
+    publicKey.asymmetricKeyDetails?.namedCurve !== "prime256v1"
+  ) {
+    throw new Error("Phone must use ECDSA-P256");
+  }
+
+  return publicKey;
 }
 
 // ==========================================
@@ -136,23 +139,93 @@ export class ApprovalController {
   }
 
   // ========================================
+  // GET LOGIN APPROVAL STATUS (LAPTOP)
+  // ========================================
+
+  static async getStatus(req: Request, res: Response) {
+    try {
+      const id = req.params.id;
+      const deviceId = req.query.device_id;
+
+      if (!isValidUUID(id) || !isValidUUID(deviceId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid approval or device ID.",
+        });
+      }
+
+      const query = `
+        SELECT
+          a.id AS approval_id,
+          CASE
+            WHEN a.approval_status = 'rejected'
+              THEN 'rejected'
+            WHEN c.consumed_at IS NOT NULL
+              OR c.expires_at <= NOW()
+              OR target.device_status != 'active'
+              OR u.status != 'active'
+              THEN 'expired'
+            ELSE a.approval_status
+          END AS status
+        FROM device_approvals a
+        INNER JOIN auth_challenges c
+          ON c.id = a.challenge_id
+        INNER JOIN devices target
+          ON target.id = c.device_id
+        INNER JOIN users u
+          ON u.id = c.user_id
+        WHERE a.id = $1
+          AND c.device_id = $2
+          AND c.purpose = 'login'
+          AND c.device_verified_at IS NOT NULL
+        LIMIT 1;
+      `;
+
+      const result = await db.query(query, [id, deviceId]);
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "Approval request not found.",
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: result.rows[0],
+      });
+
+    } catch (error) {
+      console.error("[APPROVAL] Status check failed:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to check approval status.",
+      });
+    }
+  }
+
+  // ========================================
   // APPROVE LOGIN REQUEST
   // ========================================
 
   static async approve(req: Request, res: Response) {
     try {
-      const auth = res.locals.auth;
       const id = req.params.id;
+      const approverDeviceId = req.body?.approver_device_id;
       const signature = decodeSignature(req.body?.signature);
 
-      if (!isValidUUID(id) || !signature) {
+      if (
+        !isValidUUID(id) ||
+        !isValidUUID(approverDeviceId) ||
+        !signature
+      ) {
         return res.status(400).json({
           success: false,
           message: "Invalid approval payload.",
         });
       }
 
-      // Retrieve and validate trusted phone.
       const query = `
         SELECT
           a.id,
@@ -177,12 +250,11 @@ export class ApprovalController {
           ON u.id = c.user_id
         WHERE a.id = $1
           AND a.approver_device_id = $2
-          AND c.user_id = $3
-          AND d.user_id = u.id
+          AND c.user_id = d.user_id
           AND d.device_status = 'active'
           AND target.device_status = 'active'
           AND u.status = 'active'
-          AND d.key_algorithm = 'Ed25519'
+          AND d.key_algorithm = 'ECDSA-P256'
           AND a.approval_status = 'pending'
           AND c.purpose = 'login'
           AND c.device_verified_at IS NOT NULL
@@ -191,11 +263,7 @@ export class ApprovalController {
         LIMIT 1;
       `;
 
-      const result = await db.query(query, [
-        id,
-        auth.deviceId,
-        auth.userId,
-      ]);
+      const result = await db.query(query, [id, approverDeviceId]);
 
       if (result.rows.length === 0) {
         return res.status(404).json({
@@ -206,14 +274,13 @@ export class ApprovalController {
 
       const approval = result.rows[0];
 
-      // Exact message signed by the trusted phone.
       const signedMessage = JSON.stringify([
         "ZEROKey-APPROVAL-v1",
         approval.id,
         approval.challenge_id,
         approval.user_id,
         approval.requesting_device_id,
-        auth.deviceId,
+        approverDeviceId,
         "login",
         "approve",
       ]);
@@ -221,27 +288,25 @@ export class ApprovalController {
       let signatureValid = false;
 
       try {
-        const publicKey = getEd25519PublicKey(
-          approval.device_public_key
+        const publicKey = getPhonePublicKey(approval.device_public_key);
+
+        signatureValid = verify(
+          "sha256",
+          Buffer.from(signedMessage, "utf8"),
+          {
+            key: publicKey,
+            dsaEncoding: "der",
+          },
+          signature
         );
-
-        signatureValid =
-          publicKey.asymmetricKeyType === "ed25519" &&
-          verify(
-            null,
-            Buffer.from(signedMessage, "utf8"),
-            publicKey,
-            signature
-          );
-
       } catch {
         signatureValid = false;
       }
 
       if (!signatureValid) {
         await AuthEventModel.create({
-          user_id: auth.userId,
-          device_id: auth.deviceId,
+          user_id: approval.user_id,
+          device_id: approverDeviceId,
           event_type: "device_approval",
           result: "failure",
           details: {
@@ -256,10 +321,9 @@ export class ApprovalController {
         });
       }
 
-      // Store approval only after signature verification.
       const updated = await ApprovalModel.approveVerified(
         id,
-        auth.deviceId,
+        approverDeviceId,
         signature
       );
 
@@ -270,29 +334,9 @@ export class ApprovalController {
         });
       }
 
-      // Issue fresh challenge for final laptop confirmation.
-      const finalChallenge =
-        await ApprovalModel.issueFinalChallenge(id);
-
-      if (!finalChallenge) {
-        console.error(
-          "[APPROVAL] Phone approved, but final challenge issuance failed:",
-          id
-        );
-
-        return res.status(503).json({
-          success: false,
-          message: "Phone approval succeeded, but final challenge could not be issued. Retry final challenge issuance.",
-          data: {
-            approval_id: updated.id,
-            approval_status: updated.approval_status,
-          },
-        });
-      }
-
       await AuthEventModel.create({
-        user_id: auth.userId,
-        device_id: auth.deviceId,
+        user_id: approval.user_id,
+        device_id: approverDeviceId,
         event_type: "device_approval",
         result: "success",
         details: {
@@ -307,8 +351,6 @@ export class ApprovalController {
         data: {
           approval_id: updated.id,
           approval_status: updated.approval_status,
-          final_challenge: finalChallenge.challenge,
-          final_challenge_expires_at: finalChallenge.expires_at,
           next_step: "laptop_final_confirmation",
         },
       });
@@ -319,6 +361,146 @@ export class ApprovalController {
       return res.status(500).json({
         success: false,
         message: "Unable to process approval.",
+      });
+    }
+  }
+
+  // ========================================
+  // REQUEST FINAL LAPTOP CHALLENGE
+  // ========================================
+
+  static async getFinalChallenge(req: Request, res: Response) {
+    try {
+      const id = req.params.id;
+      const { device_id, nonce, signature: encodedSignature } = req.body;
+
+      if (!isValidUUID(id) || !isValidUUID(device_id)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid approval or device ID.",
+        });
+      }
+
+      if (
+        typeof nonce !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(nonce) ||
+        Buffer.from(nonce, "base64url").length !== 32 ||
+        Buffer.from(nonce, "base64url").toString("base64url") !== nonce
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid nonce.",
+        });
+      }
+
+      if (
+        typeof encodedSignature !== "string" ||
+        !/^[A-Za-z0-9_-]{86}$/.test(encodedSignature)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid Ed25519 signature.",
+        });
+      }
+
+      const signature = Buffer.from(encodedSignature, "base64url");
+
+      if (
+        signature.length !== 64 ||
+        signature.toString("base64url") !== encodedSignature
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid Ed25519 signature encoding.",
+        });
+      }
+
+      const result = await db.query(
+        `
+        SELECT
+          a.id AS approval_id,
+          a.challenge_id,
+          a.approval_status,
+          c.user_id,
+          c.device_id AS requesting_device_id,
+          target.device_public_key
+        FROM device_approvals a
+        INNER JOIN auth_challenges c ON c.id = a.challenge_id
+        INNER JOIN devices target ON target.id = c.device_id
+        INNER JOIN devices phone ON phone.id = a.approver_device_id
+        INNER JOIN users u ON u.id = c.user_id
+        WHERE a.id = $1
+          AND c.device_id = $2
+          AND a.approval_status = 'approved'
+          AND c.purpose = 'login'
+          AND c.device_verified_at IS NOT NULL
+          AND c.consumed_at IS NULL
+          AND c.expires_at > NOW()
+          AND target.user_id = u.id
+          AND phone.user_id = u.id
+          AND target.device_status = 'active'
+          AND phone.device_status = 'active'
+          AND target.key_algorithm = 'Ed25519'
+          AND phone.key_algorithm = 'ECDSA-P256'
+          AND u.status = 'active'
+        `,
+        [id, device_id]
+      );
+
+      const approval = result.rows[0];
+
+      if (!approval) {
+        return res.status(404).json({
+          success: false,
+          message: "Approved login request unavailable or expired.",
+        });
+      }
+
+      const message = JSON.stringify([
+        "ZEROKey-FINAL-CHALLENGE-REQUEST-v1",
+        approval.approval_id,
+        approval.challenge_id,
+        approval.user_id,
+        approval.requesting_device_id,
+        nonce,
+        "login",
+        "request_final_challenge",
+      ]);
+
+      const valid = verify(
+        null,
+        Buffer.from(message, "utf8"),
+        createPublicKey(approval.device_public_key),
+        signature
+      );
+
+      if (!valid) {
+        return res.status(401).json({
+          success: false,
+          message: "Laptop signature verification failed.",
+        });
+      }
+
+      const finalChallenge = await ApprovalModel.issueFinalChallenge(id);
+
+      if (!finalChallenge) {
+        return res.status(409).json({
+          success: false,
+          message: "Final challenge already issued, unavailable, or expired.",
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Final laptop challenge issued.",
+        data: finalChallenge,
+      });
+    } catch (error) {
+      console.error("[APPROVAL] Final challenge request failed:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to issue final challenge.",
       });
     }
   }

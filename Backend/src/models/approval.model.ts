@@ -108,6 +108,7 @@ export class ApprovalModel {
         AND d.id = $2
         AND d.id != c.device_id
         AND d.device_status = 'active'
+        AND d.key_algorithm = 'ECDSA-P256'
         AND target.device_status = 'active'
         AND u.status = 'active'
         AND c.purpose = 'login'
@@ -169,8 +170,12 @@ export class ApprovalModel {
     signature: Buffer
   ): Promise<DeviceApproval | null> {
 
-    if (!Buffer.isBuffer(signature) || signature.length !== 64) {
-      throw new Error("Invalid Ed25519 approval signature");
+    if (
+      !Buffer.isBuffer(signature) ||
+      signature.length < 8 ||
+      signature.length > 128
+    ) {
+      throw new Error("Invalid ECDSA approval signature");
     }
 
     const query = `
@@ -187,7 +192,7 @@ export class ApprovalModel {
         AND c.user_id = u.id
         AND d.id = $2
         AND d.device_status = 'active'
-        AND d.key_algorithm = 'Ed25519'
+        AND d.key_algorithm = 'ECDSA-P256'
         AND u.status = 'active'
         AND a.approval_status = 'pending'
         AND c.purpose = 'login'
@@ -235,8 +240,13 @@ export class ApprovalModel {
         AND target.device_status = 'active'
         AND phone.device_status = 'active'
         AND target.key_algorithm = 'Ed25519'
+        AND phone.key_algorithm = 'ECDSA-P256'
         AND u.status = 'active'
         AND a.approval_status = 'approved'
+        AND (
+          a.final_challenge_hash IS NULL
+          OR a.final_challenge_expires_at <= NOW()
+        )
         AND c.purpose = 'login'
         AND c.device_verified_at IS NOT NULL
         AND c.consumed_at IS NULL
