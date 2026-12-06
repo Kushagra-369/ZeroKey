@@ -1,10 +1,12 @@
 import { FinalLoginController } from "../controller/final-login.controller";
-
+import { WebAuthnController } from "../controller/webauthn.controller";
+import { PhonePairingCompletionController } from "../controller/phone-pairing-completion.controller";
 import { Router } from "express";
 import { AuthController } from "../controller/auth.controller";
 import { ApprovalController } from "../controller/approval.controller";
 import { requireAuth } from "../controller/auth.middleware";
-
+import { PhonePairingController } from "../controller/phone-pairing.controller";
+import { DeviceRegistrationController } from "../controller/device-registration.controller";
 const router = Router();
 
 // Public authentication endpoints
@@ -15,7 +17,16 @@ router.post("/login/verify-device", AuthController.verifyDevice);
 router.get("/approvals/pending", requireAuth, ApprovalController.getPending);
 router.post("/approvals/:id/approve", requireAuth, ApprovalController.approve);
 router.post("/approvals/:id/reject", requireAuth, ApprovalController.reject);
-
+router.post("/signup/register-device",DeviceRegistrationController.register);
 router.post("/login/finalize/:id", FinalLoginController.finalize);
 
+router.post("/webauthn/register/options", WebAuthnController.registrationOptions);
+router.post("/webauthn/register/verify", WebAuthnController.verifyRegistration);
+router.post("/webauthn/login/options", WebAuthnController.authenticationOptions);
+router.post("/webauthn/login/verify", WebAuthnController.verifyAuthentication);
+
+// Phone pairing
+router.post("/phone-pairing/initiate", PhonePairingController.initiate);
+router.post("/phone-pairing/issue-qr", PhonePairingController.issueQR);
+router.post("/phone-pairing/complete",PhonePairingCompletionController.complete);
 export default router;

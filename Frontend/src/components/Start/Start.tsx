@@ -1,12 +1,12 @@
 
-import { Suspense, useRef, useState, useEffect } from "react";
+import { Suspense,lazy, useRef, useState, useEffect } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { Environment } from "@react-three/drei";
 import { AnimatePresence, motion } from "framer-motion";
 import * as THREE from "three";
 import "./Start.css";
 
-const Layer1 = () => null;
+const Layer1 = lazy(() => import("../Layer1/Layer1"));
 function LockingBolt({
   position,
   rotation = 0,
