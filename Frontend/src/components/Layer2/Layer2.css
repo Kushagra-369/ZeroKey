@@ -1,0 +1,424 @@
+
+.layer-two {
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: #e5ebe6;
+  background:
+    radial-gradient(ellipse at center, #37423a 0%, transparent 60%),
+    linear-gradient(145deg, #141a16, #29322c, #111613);
+  font-family: Inter, system-ui, sans-serif;
+}
+
+.biometric-panel {
+  width: min(100%, 560px);
+  min-height: 650px;
+  padding: 30px 42px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid #58675c;
+  border-radius: 8px;
+  background: linear-gradient(145deg, #29312c, #1a211d);
+  box-shadow: 0 35px 100px #0009, inset 0 0 40px #0003;
+}
+
+.biometric-header,
+.biometric-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.biometric-logo {
+  width: 35px;
+  height: 35px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #a4d5b2;
+  color: #b8e9c6;
+  font-weight: 800;
+}
+
+.biometric-header > span:nth-child(2) {
+  margin-right: auto;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 3px;
+}
+
+.biometric-header > span:nth-child(2) span {
+  color: #a1d8b2;
+}
+
+.biometric-header small,
+.biometric-footer {
+  color: #89968d;
+  font-size: 9px;
+  letter-spacing: 1.5px;
+}
+
+.biometric-center {
+  width: 100%;
+  max-width: 390px;
+  margin: 35px auto;
+  text-align: center;
+}
+
+.biometric-eyebrow {
+  color: #9acbab;
+  font-size: 10px;
+  letter-spacing: 3px;
+}
+
+.biometric-center h1 {
+  margin: 12px 0;
+  font-size: clamp(27px, 5vw, 35px);
+  font-weight: 500;
+}
+
+.biometric-description {
+  color: #a5b0a8;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+/* CAMERA PREVIEW */
+
+.camera-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  margin: 25px auto;
+  overflow: hidden;
+  border: 1px solid #769a81;
+  border-radius: 5px;
+  background: #101612;
+  box-shadow: 0 0 35px #7bc99118;
+}
+
+.camera-video {
+  display: none;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.camera-video.active {
+  display: block;
+}
+
+.camera-placeholder {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 15px;
+  color: #8da996;
+  font-size: 10px;
+  letter-spacing: 3px;
+}
+
+.camera-placeholder svg {
+  width: 55px;
+  height: 55px;
+  fill: none;
+  stroke: #a8d8b6;
+  stroke-width: 1.2;
+}
+
+.camera-corner {
+  position: absolute;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  border-color: #a5d9b5;
+  border-style: solid;
+}
+
+.camera-corner.top-left {
+  top: 10px;
+  left: 10px;
+  border-width: 2px 0 0 2px;
+}
+
+.camera-corner.top-right {
+  top: 10px;
+  right: 10px;
+  border-width: 2px 2px 0 0;
+}
+
+.camera-corner.bottom-left {
+  bottom: 10px;
+  left: 10px;
+  border-width: 0 0 2px 2px;
+}
+
+.camera-corner.bottom-right {
+  bottom: 10px;
+  right: 10px;
+  border-width: 0 2px 2px 0;
+}
+
+.biometric-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 20px 0;
+  color: #a9b6ac;
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+
+.biometric-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #8b9690;
+}
+
+.biometric-dot.active {
+  background: #9bd2ad;
+  box-shadow: 0 0 12px #9bd2ad;
+}
+
+.biometric-button,
+.biometric-continue {
+  width: 100%;
+  padding: 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border: 1px solid #a2d6b1;
+  border-radius: 3px;
+  background: linear-gradient(100deg, #a5d9b5, #79b990);
+  color: #17231b;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  cursor: pointer;
+}
+
+.biometric-button:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.camera-note {
+  margin-top: 16px;
+  color: #89968d;
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.biometric-message {
+  margin-top: 16px;
+  padding: 12px;
+  border: 1px solid #805656;
+  background: #3b2525;
+  color: #f1b8b8;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.biometric-footer {
+  flex-wrap: wrap;
+  font-size: 8px;
+}
+
+@media (max-width: 520px) {
+  .biometric-panel {
+    min-height: 620px;
+    padding: 24px 20px;
+  }
+}
+
+
+.camera-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  margin: 25px auto;
+  overflow: hidden;
+  border: 1px solid #769a81;
+  border-radius: 5px;
+  background: #101612;
+  box-shadow: 0 0 35px #7bc99118;
+}
+
+.camera-video {
+  display: none;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+.camera-video.active {
+  display: block;
+}
+
+.face-detection-box {
+  position: absolute;
+  z-index: 3;
+  border: 2px solid #a5e8b8;
+  border-radius: 8px;
+  box-shadow: 0 0 15px #75e99b55;
+  pointer-events: none;
+  transition: left 60ms linear, top 60ms linear,
+    width 60ms linear, height 60ms linear;
+}
+
+.face-info {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.face-count {
+  color: #a5d9b5;
+  font-size: 10px;
+  letter-spacing: 2px;
+}
+
+.camera-note {
+  margin-top: 16px;
+  color: #89968d;
+  font-size: 10px;
+  line-height: 1.7;
+}
+
+.biometric-dot.active {
+  background: #9bd2ad;
+  box-shadow: 0 0 12px #9bd2ad;
+}
+
+
+.descriptor-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 18px 0;
+  padding: 12px;
+  border: 1px solid #46584b;
+  background: #17221b;
+  color: #899d8e;
+  font-size: 9px;
+  letter-spacing: 1.5px;
+}
+
+.descriptor-status strong {
+  color: #a5d9b5;
+  font-size: 9px;
+}
+
+.enrollment-progress {
+  margin: 18px 0;
+}
+
+.enrollment-progress p {
+  color: #a5d9b5;
+  font-size: 10px;
+  letter-spacing: 2px;
+  text-align: left;
+}
+
+.enrollment-track {
+  width: 100%;
+  height: 5px;
+  margin: 12px 0 18px;
+  overflow: hidden;
+  background: #101612;
+  border-radius: 5px;
+}
+
+.enrollment-fill {
+  height: 100%;
+  background: #9bd2ad;
+  box-shadow: 0 0 12px #9bd2ad;
+  transition: width 200ms ease;
+}
+
+.biometric-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.biometric-message.success {
+  border-color: #537e60;
+  background: #20372a;
+  color: #b9e5c7;
+}
+
+
+.descriptor-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 18px 0;
+  padding: 12px;
+  border: 1px solid #46584b;
+  background: #17221b;
+  color: #899d8e;
+  font-size: 9px;
+  letter-spacing: 1.5px;
+}
+
+.descriptor-status strong {
+  color: #a5d9b5;
+  font-size: 9px;
+}
+
+.enrollment-progress {
+  margin: 18px 0;
+}
+
+.enrollment-progress p {
+  color: #a5d9b5;
+  font-size: 10px;
+  letter-spacing: 2px;
+  text-align: left;
+}
+
+.enrollment-track {
+  width: 100%;
+  height: 5px;
+  margin: 12px 0 18px;
+  overflow: hidden;
+  background: #101612;
+  border-radius: 5px;
+}
+
+.enrollment-fill {
+  height: 100%;
+  background: #9bd2ad;
+  box-shadow: 0 0 12px #9bd2ad;
+  transition: width 200ms ease;
+}
+
+.biometric-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.biometric-message p {
+  margin-top: 8px;
+  line-height: 1.6;
+}
+
+.biometric-message.success {
+  border-color: #537e60;
+  background: #20372a;
+  color: #b9e5c7;
+}

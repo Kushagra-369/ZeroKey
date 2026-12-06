@@ -101,6 +101,9 @@ app.get("/api", (_req: Request, res: Response) => {
   });
 });
 
+app.use("/api/auth", authRoutes);
+
+
 // ==========================================
 // 404 HANDLER
 // ==========================================
@@ -138,7 +141,6 @@ app.use(
 
 const server = http.createServer(app);
 
-app.use("/api/auth", authRoutes);
 
 async function startServer() {
   try {
