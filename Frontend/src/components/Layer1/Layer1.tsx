@@ -3,6 +3,7 @@ import { useState } from "react";
 import "./Layer1.css";
 import Layer2 from "../Layer2/Layer2";
 import Layer3 from "../Layer3/Layer3";
+import Layer4 from "../Layer4/Layer4";
 const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 export type Identity = {
@@ -10,10 +11,22 @@ export type Identity = {
     device_id: string;
 };
 
+export type LoginSession = {
+    token: string;
+    session_id: string;
+    expires_at: string;
+};
+
+type ApprovalRequest = {
+    approval_id: string;
+    approver_device_id: string;
+};
+
 type Layer3Context = {
     mode: "signup" | "login";
     identity: Identity;
     challengeId?: string;
+    approvalRequests?: ApprovalRequest[];
 };
 
 const DB_NAME = "ZeroKeyIdentity";
@@ -135,6 +148,7 @@ export default function Layer1() {
         setMessage(value);
         setVerified(false);
     };
+    const [session, setSession] = useState<LoginSession | null>(null);
 
     const [layer3Context, setLayer3Context] =
         useState<Layer3Context | null>(null);
@@ -317,6 +331,7 @@ export default function Layer1() {
             mode: "login",
             identity,
             challengeId: challengeData.challenge_id,
+            approvalRequests: verification.data.approval_requests,
         });
         setLayer2Mode("login");
     }
@@ -341,6 +356,18 @@ export default function Layer1() {
         }
     }
 
+    if (session) {
+        return (
+            <Layer4
+                identity={JSON.parse(
+                    localStorage.getItem("zerokey_identity") || "{}"
+                ) as Identity}
+                session={session}
+                onLock={() => setSession(null)}
+            />
+        );
+    }
+
     if (layer3Active && layer3Context) {
         return (
             <Layer3
@@ -359,6 +386,13 @@ export default function Layer1() {
                     );
 
                     return base64url(signature);
+                }}
+
+                onLoginComplete={(loginSession) => {
+                    setSession(loginSession);
+                    setLayer3Active(false);
+                    setLayer3Context(null);
+                    setLayer2Mode(null);
                 }}
             />
         );

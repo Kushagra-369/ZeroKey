@@ -15,9 +15,11 @@ router.post("/login/verify-device", AuthController.verifyDevice);
 
 // Authenticated trusted-device approval endpoints
 router.get("/approvals/pending", requireAuth, ApprovalController.getPending);
-router.post("/approvals/:id/approve", requireAuth, ApprovalController.approve);
+router.get("/approvals/:id/status", ApprovalController.getStatus);
+router.post("/approvals/:id/approve", ApprovalController.approve);
 router.post("/approvals/:id/reject", requireAuth, ApprovalController.reject);
 router.post("/signup/register-device",DeviceRegistrationController.register);
+router.post("/login/final-challenge/:id", ApprovalController.getFinalChallenge);
 router.post("/login/finalize/:id", FinalLoginController.finalize);
 
 router.post("/webauthn/register/options", WebAuthnController.registrationOptions);
