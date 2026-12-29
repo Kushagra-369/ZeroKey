@@ -249,8 +249,30 @@ export class ApprovalModel {
         )
         AND c.purpose = 'login'
         AND c.device_verified_at IS NOT NULL
+        AND c.layer2_verified_at IS NOT NULL
         AND c.consumed_at IS NULL
         AND c.expires_at > NOW()
+        AND EXISTS (
+          SELECT 1
+          FROM voice_login_challenges v
+          WHERE v.approval_id = a.id
+            AND v.user_id = c.user_id
+            AND v.device_id = c.device_id
+            AND v.status = 'verified'
+            AND v.verified_at IS NOT NULL
+            AND v.consumed_at IS NOT NULL
+        )
+        AND (
+          SELECT COUNT(DISTINCT l.component)
+          FROM layer5_login_verifications l
+          WHERE l.approval_id = a.id
+            AND l.user_id = c.user_id
+            AND l.device_id = c.device_id
+            AND l.status = 'verified'
+            AND l.verified_at IS NOT NULL
+            AND l.consumed_at IS NULL
+            AND l.component IN ('left_palm', 'right_palm', 'both_eyes_iris', 'normal_signature')
+        ) = 4
       RETURNING a.id, a.final_challenge_expires_at;
     `;
 
@@ -319,10 +341,33 @@ export class ApprovalModel {
         WHERE a.id = $1
           AND a.approval_status = 'approved'
           AND c.purpose = 'login'
+          AND c.device_verified_at IS NOT NULL
+          AND c.layer2_verified_at IS NOT NULL
           AND c.consumed_at IS NULL
           AND c.expires_at > NOW()
           AND a.final_challenge_hash IS NOT NULL
           AND a.final_challenge_expires_at > NOW()
+          AND EXISTS (
+            SELECT 1
+            FROM voice_login_challenges v
+            WHERE v.approval_id = a.id
+              AND v.user_id = c.user_id
+              AND v.device_id = c.device_id
+              AND v.status = 'verified'
+              AND v.verified_at IS NOT NULL
+              AND v.consumed_at IS NOT NULL
+          )
+          AND (
+            SELECT COUNT(DISTINCT l.component)
+            FROM layer5_login_verifications l
+            WHERE l.approval_id = a.id
+              AND l.user_id = c.user_id
+              AND l.device_id = c.device_id
+              AND l.status = 'verified'
+              AND l.verified_at IS NOT NULL
+              AND l.consumed_at IS NULL
+              AND l.component IN ('left_palm', 'right_palm', 'both_eyes_iris', 'normal_signature')
+          ) = 4
           AND target.device_status = 'active'
           AND phone.device_status = 'active'
           AND target.key_algorithm = 'Ed25519'
@@ -433,6 +478,25 @@ export class ApprovalModel {
         ]
       );
 
+      // Consume Layer 5 verifications and any active login_flow tokens atomically.
+      await client.query(
+        `
+          UPDATE layer5_login_verifications
+          SET consumed_at = NOW(), updated_at = NOW()
+          WHERE approval_id = $1 AND consumed_at IS NULL;
+        `,
+        [approvalId]
+      );
+
+      await client.query(
+        `
+          UPDATE enrollment_tokens
+          SET consumed_at = NOW()
+          WHERE approval_id = $1 AND purpose = 'login_flow' AND consumed_at IS NULL;
+        `,
+        [approvalId]
+      );
+
       // Invalidate final challenge after successful use.
       await client.query(
         `
@@ -443,6 +507,18 @@ export class ApprovalModel {
           WHERE id = $1;
         `,
         [approvalId]
+      );
+
+      await client.query(
+        `
+          INSERT INTO auth_events (user_id, device_id, event_type, result, details)
+          VALUES ($1, $2, 'login_success', 'success', $3::jsonb);
+        `,
+        [
+          row.user_id,
+          row.requesting_device_id,
+          JSON.stringify({ approval_id: approvalId, layers_verified: [1, 2, 3, 4, 5] }),
+        ]
       );
 
       await client.query("COMMIT");

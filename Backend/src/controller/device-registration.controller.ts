@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { db } from "../database/connection";
-import { randomBytes, verify, createPublicKey } from "crypto";
+import { verify, createPublicKey } from "crypto";
+import { EnrollmentTokenModel } from "../utils/enrollment-token";
 
 function isValidText(value: unknown, min: number, max: number): value is string {
   return (
@@ -155,6 +156,13 @@ export class DeviceRegistrationController {
 
       await client.query("COMMIT");
 
+      const flowToken = await EnrollmentTokenModel.issue({
+        userId: user.id,
+        deviceId: device.id,
+        purpose: "enrollment_flow",
+        ttlSeconds: 1800,
+      });
+
       return res.status(201).json({
         success: true,
         message: "Device identity registered.",
@@ -164,6 +172,9 @@ export class DeviceRegistrationController {
           device_id: device.id,
           device_name: device.device_name,
           device_status: device.device_status,
+          enrollment_token: flowToken
+            ? { token: flowToken.token, expires_at: flowToken.expires_at }
+            : null,
         },
       });
     } catch (error) {

@@ -9,10 +9,15 @@ import {
   loadFaceTemplate,
   deleteFaceTemplate,
 } from "./FaceStorage";
+import { apiRequest } from "../../utils/api";
 import "./Layer2.css";
 
 type Layer2Props = {
   mode: "signup" | "login";
+  identity?: { user_id: string; device_id: string };
+  challengeId?: string;
+  challenge?: string;
+  onSign?: (message: string) => Promise<string>;
   onVerified: () => void;
 };
 
@@ -39,7 +44,14 @@ type Challenge = "BLINK" | "TURN";
 const REQUIRED_SAMPLES = 5;
 const EXPERIMENTAL_THRESHOLD = 0.6;
 
-export default function Layer2({ mode, onVerified }: Layer2Props) {
+export default function Layer2({
+  mode,
+  identity,
+  challengeId,
+  challenge,
+  onSign,
+  onVerified,
+}: Layer2Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const animationRef = useRef<number | null>(null);
@@ -298,7 +310,7 @@ export default function Layer2({ mode, onVerified }: Layer2Props) {
 
         setMessage("Loading saved face enrollment...");
 
-        const storedDescriptor = await loadFaceTemplate();
+        const storedDescriptor = await loadFaceTemplate(identity?.user_id);
 
         if (storedDescriptor) {
           completedDescriptorRef.current = new Float32Array(
@@ -389,7 +401,7 @@ export default function Layer2({ mode, onVerified }: Layer2Props) {
     setMessage("Encrypting and saving face enrollment...");
 
     try {
-      await saveFaceTemplate(Array.from(descriptor));
+      await saveFaceTemplate(Array.from(descriptor), identity?.user_id);
 
       setEnrollmentSaved(true);
       setMessage("Face enrollment saved successfully.");
@@ -407,7 +419,7 @@ export default function Layer2({ mode, onVerified }: Layer2Props) {
     }
   };
 
-  const verifyFaceMatch = () => {
+  const verifyFaceMatch = async () => {
     const enrolled = completedDescriptorRef.current;
     const current = latestDescriptorRef.current;
 
@@ -439,16 +451,46 @@ export default function Layer2({ mode, onVerified }: Layer2Props) {
     setMatchResult({ distance, matched });
     setError("");
 
-    setMessage(
-      matched
-        ? "Face verification successful."
-        : "Face descriptors do not match."
-    );
-
-    if (matched) {
-      stopCamera();
-      onVerified();
+    if (!matched) {
+      setMessage("Face descriptors do not match.");
+      return;
     }
+
+    if (mode === "login" && identity && challengeId && challenge && onSign) {
+      setLoading(true);
+      setMessage("Recording Layer 2 verification with backend...");
+      try {
+        const confirmMessage = JSON.stringify([
+          "ZEROKey-LAYER2-CONFIRM-v1",
+          challengeId,
+          identity.user_id,
+          identity.device_id,
+          challenge,
+          "layer2_passed",
+        ]);
+        const signature = await onSign(confirmMessage);
+        await apiRequest("/auth/login/layer2-confirm", {
+          body: {
+            user_id: identity.user_id,
+            device_id: identity.device_id,
+            challenge_id: challengeId,
+            challenge,
+            signature,
+          },
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : "Backend Layer 2 confirmation failed.";
+        setError(reason);
+        setMessage("Layer 2 backend confirmation failed.");
+        setLoading(false);
+        return;
+      }
+      setLoading(false);
+    }
+
+    setMessage("Face verification successful.");
+    stopCamera();
+    onVerified();
   };
 
   const resetEnrollment = () => {
@@ -468,7 +510,7 @@ export default function Layer2({ mode, onVerified }: Layer2Props) {
     setError("");
 
     try {
-      await deleteFaceTemplate();
+      await deleteFaceTemplate(identity?.user_id);
 
       samplesRef.current = [];
       completedDescriptorRef.current = null;

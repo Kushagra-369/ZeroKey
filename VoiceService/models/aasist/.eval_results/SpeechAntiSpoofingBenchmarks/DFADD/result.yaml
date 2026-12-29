@@ -1,0 +1,19 @@
+schema_version: 1
+system:
+  name: AASIST
+  slug: aasist
+  paper:
+    arxiv_id: '2110.01200'
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/DFADD
+  revision: da9ec704a3db3b6a93b3f459fedd80e34b8ccdfa
+  split: test
+scores:
+  eer_percent: 39.0
+  n_trials: 3755
+  n_skipped: 0
+arena:
+  url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena
+  system_url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena?system=aasist
+artifact:
+  scores_url: https://huggingface.co/SpeechAntiSpoofingBenchmarks/AASIST/resolve/f5066b2bfedd698313590f0fb4effbe96a0d3599/.eval_results/SpeechAntiSpoofingBenchmarks/DFADD/scores.txt

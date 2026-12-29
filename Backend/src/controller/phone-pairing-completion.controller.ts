@@ -246,9 +246,16 @@ export class PhonePairingCompletionController {
         },
       });
 
-    } catch (error) {
+    } catch (error: any) {
       if (transactionStarted) {
         await client.query("ROLLBACK").catch(() => undefined);
+      }
+
+      if (error?.code === "23505") {
+        return res.status(409).json({
+          success: false,
+          message: "This phone is already registered with ZeroKey.",
+        });
       }
 
       console.error("[PHONE PAIRING] Completion failed:", error);

@@ -1,0 +1,19 @@
+schema_version: 1
+system:
+  name: AASIST
+  slug: aasist
+  paper:
+    arxiv_id: '2110.01200'
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/PyAra
+  revision: 43f03384ee9ad701a64e0baaa531c8aedd724cd8
+  split: test
+scores:
+  eer_percent: 29.89118140333086
+  n_trials: 201778
+  n_skipped: 0
+arena:
+  url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena
+  system_url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena?system=aasist
+artifact:
+  scores_url: https://huggingface.co/SpeechAntiSpoofingBenchmarks/AASIST/resolve/68ba0ab96781d40760ff528bc91cb9eaa4668ce4/.eval_results/SpeechAntiSpoofingBenchmarks/PyAra/scores.txt

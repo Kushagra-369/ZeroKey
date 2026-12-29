@@ -4,6 +4,9 @@ import "./Layer1.css";
 import Layer2 from "../Layer2/Layer2";
 import Layer3 from "../Layer3/Layer3";
 import Layer4 from "../Layer4/Layer4";
+import Layer5, { type Layer5ComponentName } from "../Layer5/Layer5";
+import Vault from "../Vault/Vault";
+import { apiRequest as sharedApiRequest, base64url, randomNonce } from "../../utils/api";
 const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 
 export type Identity = {
@@ -22,10 +25,13 @@ type ApprovalRequest = {
     approver_device_id: string;
 };
 
+type FlowStage = "layer1" | "layer2" | "layer3" | "layer4" | "layer5" | "vault";
+
 type Layer3Context = {
     mode: "signup" | "login";
     identity: Identity;
     challengeId?: string;
+    challenge?: string;
     approvalRequests?: ApprovalRequest[];
 };
 
@@ -87,20 +93,6 @@ async function getPrivateKey(): Promise<CryptoKey | null> {
     });
 }
 
-function base64url(data: ArrayBuffer): string {
-    const bytes = new Uint8Array(data);
-    let binary = "";
-
-    bytes.forEach((byte) => {
-        binary += String.fromCharCode(byte);
-    });
-
-    return btoa(binary)
-        .replace(/\+/g, "-")
-        .replace(/\//g, "_")
-        .replace(/=+$/g, "");
-}
-
 function toPEM(data: ArrayBuffer): string {
     const bytes = new Uint8Array(data);
     let binary = "";
@@ -141,8 +133,12 @@ export default function Layer1() {
     const [verified, setVerified] = useState(false);
     const [message, setMessage] = useState("");
 
-    const [layer2Mode, setLayer2Mode] = useState<"signup" | "login" | null>(null);
-    const [layer3Active, setLayer3Active] = useState(false);
+    const [stage, setStage] = useState<FlowStage>("layer1");
+    const [flowMode, setFlowMode] = useState<"signup" | "login">("signup");
+    const [enrollmentToken, setEnrollmentToken] = useState<string | null>(null);
+    const [loginFlowToken, setLoginFlowToken] = useState<string | null>(null);
+    const [activeApprovalId, setActiveApprovalId] = useState<string | null>(null);
+    const [layer5EnrolledMap, setLayer5EnrolledMap] = useState<Partial<Record<Layer5ComponentName, boolean>>>({});
 
     const setStatus = (value: string) => {
         setMessage(value);
@@ -152,6 +148,91 @@ export default function Layer1() {
 
     const [layer3Context, setLayer3Context] =
         useState<Layer3Context | null>(null);
+
+    async function signWithDeviceKey(msg: string): Promise<string> {
+        const privateKey = await getPrivateKey();
+        if (!privateKey) {
+            throw new Error("Device private key not found");
+        }
+        const signature = await crypto.subtle.sign(
+            "Ed25519",
+            privateKey,
+            new TextEncoder().encode(msg)
+        );
+        return base64url(signature);
+    }
+
+    async function resumeSetup() {
+        const saved = localStorage.getItem("zerokey_identity");
+        if (!saved) {
+            throw new Error("No registered identity found on this device.");
+        }
+        const identity = JSON.parse(saved) as Identity;
+        const nonce = randomNonce(32);
+        const timestamp = Date.now();
+        const sigMsg = JSON.stringify([
+            "ZEROKey-ENROLLMENT-STATUS-v1",
+            identity.user_id,
+            identity.device_id,
+            nonce,
+            String(timestamp),
+        ]);
+        const signature = await signWithDeviceKey(sigMsg);
+
+        const res = await sharedApiRequest<{
+            data: {
+                next_server_layer: "layer3" | "layer4" | "layer5" | "complete";
+                enrollment_completed: boolean;
+                enrollment_token: { token: string; expires_at: string } | null;
+                layers: {
+                    layer5_components?: Partial<Record<Layer5ComponentName, boolean>>;
+                };
+            };
+        }>("/auth/enrollment-status", {
+            body: {
+                user_id: identity.user_id,
+                device_id: identity.device_id,
+                nonce,
+                timestamp,
+                signature,
+            },
+        });
+
+        const data = res.data;
+        setLayer5EnrolledMap(data.layers.layer5_components ?? {});
+        if (data.enrollment_token?.token) {
+            setEnrollmentToken(data.enrollment_token.token);
+        }
+
+        if (data.next_server_layer === "complete" && data.enrollment_completed) {
+            setMode("login");
+            setStage("layer1");
+            setStatus("All 5 layers are already enrolled. Please log in.");
+            setVerified(true);
+            return;
+        }
+
+        setFlowMode("signup");
+        setLayer3Context({ mode: "signup", identity });
+
+        if (data.next_server_layer === "complete") {
+            // All server layers enrolled, just finalize signup completion
+            if (data.enrollment_token?.token) {
+                await sharedApiRequest("/auth/signup/complete", {
+                    flowToken: data.enrollment_token.token,
+                    body: {},
+                });
+                setEnrollmentToken(null);
+            }
+            setMode("login");
+            setStage("layer1");
+            setStatus("All 5 layers enrolled! Please log in to unlock your Vault.");
+            setVerified(true);
+            return;
+        }
+
+        setStage(data.next_server_layer);
+    }
 
     async function signup() {
         if (displayName.trim().length < 2 || deviceName.trim().length < 2) {
@@ -235,13 +316,15 @@ export default function Layer1() {
 
             localStorage.setItem("zerokey_identity", JSON.stringify(identity));
 
+            setEnrollmentToken(result.data.enrollment_token?.token ?? null);
+            setFlowMode("signup");
             setLayer3Context({
                 mode: "signup",
                 identity,
             });
 
             setStatus("Device identity successfully registered.");
-            setLayer2Mode("signup");
+            setStage("layer2");
             setVerified(true);
         } catch (error) {
             await savePrivateKeyRemoval();
@@ -324,16 +407,18 @@ export default function Layer1() {
         }
 
         setStatus(
-            "Layer 1 verified. Backend is awaiting trusted-device approval."
+            "Layer 1 verified. Proceeding to Layer 2 face verification."
         );
         setVerified(true);
+        setFlowMode("login");
         setLayer3Context({
             mode: "login",
             identity,
             challengeId: challengeData.challenge_id,
+            challenge: challengeData.challenge,
             approvalRequests: verification.data.approval_requests,
         });
-        setLayer2Mode("login");
+        setStage("layer2");
     }
 
     async function handleSubmit() {
@@ -356,56 +441,155 @@ export default function Layer1() {
         }
     }
 
-    if (session) {
+    if (stage === "vault" && session) {
         return (
-            <Layer4
+            <Vault
                 identity={JSON.parse(
                     localStorage.getItem("zerokey_identity") || "{}"
                 ) as Identity}
                 session={session}
-                onLock={() => setSession(null)}
+                onLock={async () => {
+                    try {
+                        await sharedApiRequest("/auth/logout", {
+                            bearerToken: session.token,
+                            body: {},
+                        });
+                    } catch {
+                        // Lock locally even if network/token already expired
+                    }
+                    setSession(null);
+                    setLoginFlowToken(null);
+                    setActiveApprovalId(null);
+                    setLayer3Context(null);
+                    setStage("layer1");
+                    setMode("login");
+                }}
             />
         );
     }
 
-    if (layer3Active && layer3Context) {
+    if (stage === "layer5" && layer3Context) {
+        return (
+            <Layer5
+                mode={flowMode}
+                flowToken={flowMode === "signup" ? enrollmentToken : loginFlowToken}
+                approvalId={activeApprovalId}
+                initialEnrolled={layer5EnrolledMap}
+                onSignupComplete={async () => {
+                    if (enrollmentToken) {
+                        await sharedApiRequest("/auth/signup/complete", {
+                            flowToken: enrollmentToken,
+                            body: {},
+                        });
+                    }
+                    setEnrollmentToken(null);
+                    setLayer3Context(null);
+                    setStage("layer1");
+                    setMode("login");
+                    setStatus("All 5 layers enrolled! Please log in to unlock your Vault.");
+                    setVerified(true);
+                }}
+                onLoginVerified={async () => {
+                    if (!activeApprovalId || !layer3Context.challengeId) {
+                        throw new Error("Missing approval context for final login.");
+                    }
+                    const nonce = randomNonce(32);
+                    const challengeRequestMessage = JSON.stringify([
+                        "ZEROKey-FINAL-CHALLENGE-REQUEST-v1",
+                        activeApprovalId,
+                        layer3Context.challengeId,
+                        layer3Context.identity.user_id,
+                        layer3Context.identity.device_id,
+                        nonce,
+                        "login",
+                        "request_final_challenge",
+                    ]);
+                    const challengeRequestSignature = await signWithDeviceKey(challengeRequestMessage);
+
+                    const finalChallengeRes = await sharedApiRequest<{
+                        data: { challenge: string };
+                    }>(`/auth/login/final-challenge/${activeApprovalId}`, {
+                        body: {
+                            device_id: layer3Context.identity.device_id,
+                            nonce,
+                            signature: challengeRequestSignature,
+                        },
+                    });
+
+                    const finalLoginMessage = JSON.stringify([
+                        "ZEROKey-FINAL-LOGIN-v1",
+                        activeApprovalId,
+                        layer3Context.challengeId,
+                        layer3Context.identity.user_id,
+                        layer3Context.identity.device_id,
+                        finalChallengeRes.data.challenge,
+                        "login",
+                        "confirm",
+                    ]);
+                    const finalSignature = await signWithDeviceKey(finalLoginMessage);
+
+                    const finalLoginRes = await sharedApiRequest<{ data: LoginSession }>(
+                        `/auth/login/finalize/${activeApprovalId}`,
+                        {
+                            body: {
+                                challenge: finalChallengeRes.data.challenge,
+                                signature: finalSignature,
+                            },
+                        }
+                    );
+
+                    setSession(finalLoginRes.data);
+                    setLoginFlowToken(null);
+                    setActiveApprovalId(null);
+                    setLayer3Context(null);
+                    setStage("vault");
+                }}
+            />
+        );
+    }
+
+    if (stage === "layer4" && layer3Context) {
+        return (
+            <Layer4
+                mode={flowMode}
+                flowToken={flowMode === "signup" ? enrollmentToken : loginFlowToken}
+                approvalId={activeApprovalId}
+                onComplete={() => setStage("layer5")}
+            />
+        );
+    }
+
+    if (stage === "layer3" && layer3Context) {
         return (
             <Layer3
                 {...layer3Context}
-                onSign={async (message: string) => {
-                    const privateKey = await getPrivateKey();
-
-                    if (!privateKey) {
-                        throw new Error("Device private key not found");
-                    }
-
-                    const signature = await crypto.subtle.sign(
-                        "Ed25519",
-                        privateKey,
-                        new TextEncoder().encode(message)
-                    );
-
-                    return base64url(signature);
+                onSign={signWithDeviceKey}
+                onLoginApproved={(approvalId, flowToken) => {
+                    setActiveApprovalId(approvalId);
+                    setLoginFlowToken(flowToken);
+                    setStage("layer4");
                 }}
-
                 onLoginComplete={(loginSession) => {
                     setSession(loginSession);
-                    setLayer3Active(false);
                     setLayer3Context(null);
-                    setLayer2Mode(null);
+                    setStage("vault");
+                }}
+                onSignupComplete={() => {
+                    setStage("layer4");
                 }}
             />
         );
     }
 
-    if (layer2Mode !== null) {
+    if (stage === "layer2" && layer3Context) {
         return (
             <Layer2
-                mode={layer2Mode}
-                onVerified={() => {
-                    setLayer2Mode(null);
-                    setLayer3Active(true);
-                }}
+                mode={flowMode}
+                identity={layer3Context.identity}
+                challengeId={layer3Context.challengeId}
+                challenge={layer3Context.challenge}
+                onSign={signWithDeviceKey}
+                onVerified={() => setStage("layer3")}
             />
         );
     }
@@ -485,10 +669,32 @@ export default function Layer1() {
                     )}
 
                     {mode === "login" && (
-                        <div className="identity-login-info">
-                            <span className="status-dot" />
-                            Checking this device's locally stored identity key
-                        </div>
+                        <>
+                            <div className="identity-login-info">
+                                <span className="status-dot" />
+                                Checking this device's locally stored identity key
+                            </div>
+                            <button
+                                type="button"
+                                className="identity-submit"
+                                style={{ marginBottom: "10px", background: "transparent", border: "1px solid #28513E", color: "#00E59B" }}
+                                onClick={async () => {
+                                    setLoading(true);
+                                    setMessage("");
+                                    try {
+                                        await resumeSetup();
+                                    } catch (err) {
+                                        setStatus(err instanceof Error ? err.message : "Could not check enrollment status.");
+                                    } finally {
+                                        setLoading(false);
+                                    }
+                                }}
+                                disabled={loading}
+                            >
+                                RESUME INCOMPLETE SETUP
+                                <span>↻</span>
+                            </button>
+                        </>
                     )}
 
                     <button

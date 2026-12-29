@@ -1,0 +1,24 @@
+schema_version: 4
+system:
+  name: AASIST
+  slug: null
+  description: null
+  code: null
+  checkpoint: null
+  paper: null
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/CFAD
+  revision: null
+  split: test
+scores:
+  eer_percent: 46.10695747416544
+  n_trials: 62999
+  n_skipped: 0
+artifact:
+  scores_url: null
+  scores_sha256: aed7341a4d65e8f9cf9e28039ca02776cac7cecf48d474d027fb8cea6b396f37
+  bench_version: speech-spoof-bench==0.3.4
+reproduction: {}
+submitter: {}
+submitted_at: null
+notes: null

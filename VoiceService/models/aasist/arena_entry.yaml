@@ -1,0 +1,7 @@
+# How Arena drivers load this model (discovered from the repo; no central registry needed)
+module: aasist
+class: AASIST
+trt_module: trt_aasist
+trt_class: AASISTTRT
+sample_rate: 16000
+devices: 1

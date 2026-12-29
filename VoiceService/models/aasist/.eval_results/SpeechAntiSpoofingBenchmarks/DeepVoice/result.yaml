@@ -1,0 +1,19 @@
+schema_version: 1
+system:
+  name: AASIST
+  slug: aasist
+  paper:
+    arxiv_id: '2110.01200'
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/DeepVoice
+  revision: c2a5441b1c83d68d2eaf4c68dd7fcd9ba2aa887e
+  split: test
+scores:
+  eer_percent: 46.01910828025478
+  n_trials: 5053
+  n_skipped: 0
+arena:
+  url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena
+  system_url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena?system=aasist
+artifact:
+  scores_url: https://huggingface.co/SpeechAntiSpoofingBenchmarks/AASIST/resolve/2ea906b4214ba678d22ab598b7d0c92a291130a7/.eval_results/SpeechAntiSpoofingBenchmarks/DeepVoice/scores.txt

@@ -1,0 +1,24 @@
+schema_version: 4
+system:
+  name: AASIST
+  slug: null
+  description: null
+  code: null
+  checkpoint: null
+  paper: null
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/EmoFake_test
+  revision: null
+  split: test
+scores:
+  eer_percent: 13.600000000000001
+  n_trials: 17500
+  n_skipped: 0
+artifact:
+  scores_url: null
+  scores_sha256: 8dc4218ff3e61850c12e4fb1d9caeb07b14f4f3892632815f761590702d21c3f
+  bench_version: speech-spoof-bench==0.4.1
+reproduction: {}
+submitter: {}
+submitted_at: null
+notes: null

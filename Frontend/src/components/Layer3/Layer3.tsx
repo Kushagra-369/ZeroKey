@@ -12,6 +12,8 @@ type Layer3Props = {
         approver_device_id: string;
     }[];
     onSign: (message: string) => Promise<string>;
+    onSignupComplete: () => void;
+    onLoginApproved?: (approvalId: string, flowToken: string) => void;
     onLoginComplete: (session: {
         token: string;
         session_id: string;
@@ -22,6 +24,25 @@ type Layer3Props = {
 const API_BASE = (
     import.meta.env.VITE_API_URL || "http://localhost:5000/api"
 ).replace(/\/$/, "");
+
+function isPhysicalLanOrHttpsUrl(rawUrl: string): boolean {
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.protocol === "https:") return true;
+        if (parsed.protocol !== "http:") return false;
+        const parts = parsed.hostname.split(".").map(Number);
+        if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+            return false;
+        }
+        return (
+            parts[0] === 10 ||
+            (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+            (parts[0] === 192 && parts[1] === 168)
+        );
+    } catch {
+        return false;
+    }
+}
 
 async function apiRequest<T>(
     endpoint: string,
@@ -53,6 +74,32 @@ type QRResponse = {
     pairing_id: string;
     token: string;
 };
+
+type PairingStatusResponse = {
+    status: "challenge_issued" | "qr_ready" | "phone_scanned" | "completed" | "expired" | "rejected";
+};
+
+async function getPairingStatus(
+    pairingId: string,
+    identity: Identity,
+    signal: AbortSignal
+): Promise<PairingStatusResponse> {
+    const params = new URLSearchParams({
+        user_id: identity.user_id,
+        laptop_device_id: identity.device_id,
+    });
+
+    const response = await fetch(
+        `${API_BASE}/auth/phone-pairing/${encodeURIComponent(pairingId)}/status?${params}`,
+        { method: "GET", signal }
+    );
+    const result = await response.json().catch(() => ({}));
+
+    if (!response.ok || !result.success) {
+        throw new Error(result.message || "Could not check phone pairing status.");
+    }
+    return result.data as PairingStatusResponse;
+}
 
 const colors = {
     background: "#070B09",
@@ -122,7 +169,9 @@ export default function Layer3({
     challengeId,
     approvalRequests,
     onSign,
+    onLoginApproved,
     onLoginComplete,
+    onSignupComplete,
 }: Layer3Props) {
     const [qrPayload, setQrPayload] = useState("");
     const [loading, setLoading] = useState(false);
@@ -130,10 +179,12 @@ export default function Layer3({
     const [status, setStatus] = useState("");
 
     const approvalAbortRef = useRef<AbortController | null>(null);
+    const pairingAbortRef = useRef<AbortController | null>(null);
 
     useEffect(() => {
         return () => {
             approvalAbortRef.current?.abort();
+            pairingAbortRef.current?.abort();
         };
     }, []);
 
@@ -175,21 +226,53 @@ export default function Layer3({
                 }
             );
 
-            // 4. Include the context required by the Android phone
-            // to construct the canonical pairing proof.
-            const payload = JSON.stringify({
-                type: "ZEROKEY_PHONE_PAIRING",
-                version: 1,
-                api_url: API_BASE,
-                pairing_id: result.pairing_id,
-                user_id: identity.user_id,
-                laptop_device_id: identity.device_id,
-                token: result.token,
+            // 4. Compact single-use pairing URI (~85 chars -> QR Version 5)
+            // Phone resolves pairing_id, user_id, and laptop_device_id via GET /api/auth/phone-pairing/resolve.
+            const params = new URLSearchParams({
+                u: API_BASE,
+                t: result.token,
             });
+            const payload = `zerokey://p?${params.toString()}`;
 
             setQrPayload(payload);
-            setStatus("Pairing QR generated. Scan it using your ZeroKey phone app.");
+            setStatus("QR generated. Scan it using your ZeroKey phone app.");
+
+            pairingAbortRef.current?.abort();
+            const pairingController = new AbortController();
+            pairingAbortRef.current = pairingController;
+
+            for (let attempt = 0; attempt < 90; attempt++) {
+                if (pairingController.signal.aborted) return;
+
+                const pairingStatus = await getPairingStatus(
+                    result.pairing_id,
+                    identity,
+                    pairingController.signal
+                );
+
+                if (pairingStatus.status === "completed") {
+                    setStatus("Phone paired successfully. Moving to voice enrollment...");
+                    onSignupComplete();
+                    return;
+                }
+
+                if (pairingStatus.status === "expired" || pairingStatus.status === "rejected") {
+                    throw new Error("Phone pairing expired or was rejected. Generate a new QR.");
+                }
+
+                setStatus("Waiting for phone authorization...");
+                await new Promise<void>((resolve, reject) => {
+                    const timer = window.setTimeout(resolve, 2000);
+                    pairingController.signal.addEventListener("abort", () => {
+                        window.clearTimeout(timer);
+                        reject(new DOMException("Aborted", "AbortError"));
+                    }, { once: true });
+                });
+            }
+
+            throw new Error("Phone pairing timed out. Generate a new QR.");
         } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") return;
             setError(
                 err instanceof Error
                     ? err.message
@@ -279,6 +362,39 @@ export default function Layer3({
             }
 
             if (controller.signal.aborted) return;
+
+            if (onLoginApproved) {
+                setStatus("Phone approved. Issuing Layer 4/5 flow token...");
+                const nonceBytes = crypto.getRandomValues(new Uint8Array(32));
+                const nonce = base64url(nonceBytes.buffer as ArrayBuffer);
+                const timestamp = Date.now();
+                const flowMessage = JSON.stringify([
+                    "ZEROKey-LOGIN-FLOW-TOKEN-v1",
+                    approvalId,
+                    challengeId,
+                    identity.user_id,
+                    identity.device_id,
+                    nonce,
+                    String(timestamp),
+                ]);
+                const flowSignature = await onSign(flowMessage);
+                const flowRes = await apiRequest<{
+                    approval_id: string;
+                    challenge_id: string;
+                    flow_token: string;
+                    expires_at: string;
+                }>(`/auth/login/flow-token/${approvalId}`, {
+                    user_id: identity.user_id,
+                    device_id: identity.device_id,
+                    nonce,
+                    timestamp,
+                    signature: flowSignature,
+                });
+                if (controller.signal.aborted) return;
+                setStatus("Phone approved. Moving to Layer 4 Voice Verification...");
+                onLoginApproved(approvalId, flowRes.flow_token);
+                return;
+            }
 
             setStatus("Phone approved. Verifying laptop identity...");
 
@@ -478,6 +594,23 @@ export default function Layer3({
                                 Scan this QR using your trusted ZeroKey phone.
                             </p>
 
+                            {!isPhysicalLanOrHttpsUrl(API_BASE) && (
+                                <p
+                                    style={{
+                                        color: "#F5D076",
+                                        fontSize: "12px",
+                                        lineHeight: 1.5,
+                                        margin: "0 auto 16px",
+                                        padding: "10px 12px",
+                                        borderRadius: "10px",
+                                        border: "1px solid #4A3E1D",
+                                        background: "#1B1609",
+                                    }}
+                                >
+                                    Physical phone pairing requires <code>VITE_API_URL</code> to be a private LAN IPv4 (e.g. <code>http://192.168.x.x:5000/api</code>) or HTTPS. Current: <code>{API_BASE}</code>
+                                </p>
+                            )}
+
                             {!qrPayload && (
                                 <button
                                     onClick={startLoginApproval}
@@ -504,16 +637,18 @@ export default function Layer3({
                                 <div>
                                     <div style={{
                                         display: "inline-flex",
-                                        padding: "16px",
+                                        padding: "20px",
                                         background: "#FFFFFF",
                                         borderRadius: "16px",
                                         marginTop: "18px",
                                     }}>
                                         <QRCodeSVG
                                             value={qrPayload}
-                                            size={230}
-                                            level="H"
-                                            includeMargin
+                                            size={300}
+                                            level="M"
+                                            bgColor="#FFFFFF"
+                                            fgColor="#000000"
+                                            marginSize={4}
                                         />
                                     </div>
 
@@ -572,6 +707,23 @@ export default function Layer3({
                                 your ZeroKey Android application.
                             </p>
 
+                            {!isPhysicalLanOrHttpsUrl(API_BASE) && (
+                                <p
+                                    style={{
+                                        color: "#F5D076",
+                                        fontSize: "12px",
+                                        lineHeight: 1.5,
+                                        margin: "0 auto 16px",
+                                        padding: "10px 12px",
+                                        borderRadius: "10px",
+                                        border: "1px solid #4A3E1D",
+                                        background: "#1B1609",
+                                    }}
+                                >
+                                    Physical phone pairing requires <code>VITE_API_URL</code> to be a private LAN IPv4 (e.g. <code>http://192.168.x.x:5000/api</code>) or HTTPS. Current: <code>{API_BASE}</code>
+                                </p>
+                            )}
+
                             {!qrPayload && (
                                 <button
                                     onClick={startPhonePairing}
@@ -605,7 +757,7 @@ export default function Layer3({
                                     <div
                                         style={{
                                             display: "inline-flex",
-                                            padding: "16px",
+                                            padding: "20px",
                                             background: "#FFFFFF",
                                             borderRadius: "16px",
                                             boxShadow: "0 0 35px rgba(0,229,155,0.12)",
@@ -613,9 +765,11 @@ export default function Layer3({
                                     >
                                         <QRCodeSVG
                                             value={qrPayload}
-                                            size={230}
-                                            level="H"
-                                            includeMargin
+                                            size={300}
+                                            level="M"
+                                            bgColor="#FFFFFF"
+                                            fgColor="#000000"
+                                            marginSize={4}
                                         />
                                     </div>
 

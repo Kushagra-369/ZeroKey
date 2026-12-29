@@ -220,6 +220,17 @@ export class DeviceController {
         [id]
       );
 
+      // Revoke active sessions for this device
+      await client.query(
+        `
+        UPDATE auth_sessions
+        SET revoked_at = NOW()
+        WHERE device_id = $1
+          AND revoked_at IS NULL;
+        `,
+        [id]
+      );
+
       // Record security event
       await client.query(
         `

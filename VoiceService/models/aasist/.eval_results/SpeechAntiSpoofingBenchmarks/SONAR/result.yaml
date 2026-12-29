@@ -1,0 +1,24 @@
+schema_version: 4
+system:
+  name: AASIST
+  slug: null
+  description: null
+  code: null
+  checkpoint: null
+  paper: null
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/SONAR
+  revision: null
+  split: test
+scores:
+  eer_percent: 57.607739665787165
+  n_trials: 3948
+  n_skipped: 0
+artifact:
+  scores_url: null
+  scores_sha256: 71e22c4873c4c5133cdca601ea34804f74b90fc4b50e4c5e3621779a408a72f7
+  bench_version: speech-spoof-bench==0.3.4
+reproduction: {}
+submitter: {}
+submitted_at: null
+notes: null

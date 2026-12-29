@@ -1,0 +1,19 @@
+schema_version: 1
+system:
+  name: AASIST
+  slug: aasist
+  paper:
+    arxiv_id: '2110.01200'
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/XMAD
+  revision: c041cf1fbd24d491bf335e561db03b5221db8a05
+  split: test
+scores:
+  eer_percent: 47.110095502557506
+  n_trials: 368085
+  n_skipped: 0
+arena:
+  url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena
+  system_url: https://huggingface.co/spaces/SpeechAntiSpoofingBenchmarks/SpeechAntiSpoofingArena?system=aasist
+artifact:
+  scores_url: https://huggingface.co/SpeechAntiSpoofingBenchmarks/AASIST/resolve/69a8c55c25fe873756a692fa3a56f6bab9b60612/.eval_results/SpeechAntiSpoofingBenchmarks/XMAD/scores.txt

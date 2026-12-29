@@ -1,0 +1,24 @@
+schema_version: 4
+system:
+  name: AASIST
+  slug: null
+  description: null
+  code: null
+  checkpoint: null
+  paper: null
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/ASVspoof5
+  revision: null
+  split: test
+scores:
+  eer_percent: 35.53366071066215
+  n_trials: 680774
+  n_skipped: 0
+artifact:
+  scores_url: null
+  scores_sha256: 363b9cb12c76470fa7db135b2141508693493b7487ddbd5e1349423ae73d1e5d
+  bench_version: speech-spoof-bench==0.3.4
+reproduction: {}
+submitter: {}
+submitted_at: null
+notes: null

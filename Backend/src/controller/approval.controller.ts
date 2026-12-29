@@ -8,6 +8,7 @@ import {
 import { db } from "../database/connection";
 import { ApprovalModel } from "../models/approval.model";
 import { AuthEventModel } from "../models/auth-event.model";
+import { parseEd25519PublicKey } from "../utils/crypto-helpers";
 
 // ==========================================
 // VALIDATION
@@ -434,6 +435,7 @@ export class ApprovalController {
           AND a.approval_status = 'approved'
           AND c.purpose = 'login'
           AND c.device_verified_at IS NOT NULL
+          AND c.layer2_verified_at IS NOT NULL
           AND c.consumed_at IS NULL
           AND c.expires_at > NOW()
           AND target.user_id = u.id
@@ -470,7 +472,7 @@ export class ApprovalController {
       const valid = verify(
         null,
         Buffer.from(message, "utf8"),
-        createPublicKey(approval.device_public_key),
+        parseEd25519PublicKey(approval.device_public_key),
         signature
       );
 

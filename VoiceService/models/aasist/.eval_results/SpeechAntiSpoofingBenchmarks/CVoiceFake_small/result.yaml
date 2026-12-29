@@ -1,0 +1,24 @@
+schema_version: 4
+system:
+  name: AASIST
+  slug: null
+  description: null
+  code: null
+  checkpoint: null
+  paper: null
+dataset:
+  id: SpeechAntiSpoofingBenchmarks/CVoiceFake_small
+  revision: null
+  split: test
+scores:
+  eer_percent: 54.349303431872244
+  n_trials: 138136
+  n_skipped: 0
+artifact:
+  scores_url: null
+  scores_sha256: caeef2bf3adb3f4cb65ae36d0161a0f95a295de98a71cd6c73a917068751ffba
+  bench_version: speech-spoof-bench==0.3.4
+reproduction: {}
+submitter: {}
+submitted_at: null
+notes: null

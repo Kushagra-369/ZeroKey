@@ -127,4 +127,34 @@ export class PhonePairingModel {
 
     return result.rows[0] ?? null;
   }
+
+  static async getPairingStatus(
+    pairingId: string,
+    userId: string,
+    laptopDeviceId: string
+  ) {
+    const result = await db.query(
+      `
+      SELECT
+        pairing_status,
+        (expires_at <= NOW()) AS is_expired
+      FROM device_pairing_requests
+      WHERE id = $1
+        AND user_id = $2
+        AND laptop_device_id = $3
+      LIMIT 1;
+      `,
+      [pairingId, userId, laptopDeviceId]
+    );
+
+    if (!result.rows.length) return null;
+
+    const row = result.rows[0];
+    return {
+      status: row.is_expired && row.pairing_status !== "completed"
+        ? "expired"
+        : row.pairing_status,
+    };
+  }
+
 }

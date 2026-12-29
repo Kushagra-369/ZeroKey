@@ -144,4 +144,88 @@ export class PhonePairingController {
       });
     }
   }
+
+  static async resolve(req: Request, res: Response) {
+    try {
+      const token = req.query.token;
+      if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid pairing token.",
+        });
+      }
+
+      const decoded = Buffer.from(token, "base64url");
+      if (decoded.length !== 32 || decoded.toString("base64url") !== token) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid pairing token.",
+        });
+      }
+
+      // Strictly read-only lookup; token is consumed atomically only during /complete.
+      const pairing = await PhonePairingModel.findByToken(token);
+      if (!pairing) {
+        return res.status(404).json({
+          success: false,
+          message: "Pairing request not found, expired, or already used.",
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        data: {
+          pairing_id: pairing.id,
+          user_id: pairing.user_id,
+          laptop_device_id: pairing.laptop_device_id,
+          expires_at: pairing.expires_at,
+        },
+      });
+    } catch (error) {
+      console.error("[PHONE PAIRING RESOLVE]", error);
+      return res.status(500).json({
+        success: false,
+        message: "Unable to resolve pairing request.",
+      });
+    }
+  }
+
+  static async pairingStatus(req: Request, res: Response) {
+    try {
+      const pairingId = String(req.params.pairingId ?? "");
+      const { user_id, laptop_device_id } = req.query;
+
+      const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      if (
+        !uuid.test(pairingId) ||
+        typeof user_id !== "string" || !uuid.test(user_id) ||
+        typeof laptop_device_id !== "string" || !uuid.test(laptop_device_id)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid pairing status request.",
+        });
+      }
+
+      const pairing = await PhonePairingModel.getPairingStatus(
+        pairingId, user_id, laptop_device_id
+      );
+
+      if (!pairing) {
+        return res.status(404).json({
+          success: false,
+          message: "Pairing request not found.",
+        });
+      }
+
+      return res.json({ success: true, data: pairing });
+    } catch (error) {
+      console.error("[PHONE PAIRING STATUS]", error);
+      return res.status(500).json({
+        success: false,
+        message: "Unable to check pairing status.",
+      });
+    }
+  }
+
 }

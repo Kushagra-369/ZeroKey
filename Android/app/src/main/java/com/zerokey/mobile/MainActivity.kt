@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
@@ -12,6 +13,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.layout.*
@@ -40,6 +43,7 @@ import java.net.URL
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private val Background = Color(0xFF070B09)
 private val Emerald = Color(0xFF00E59B)
@@ -218,6 +222,9 @@ fun ZeroKeyApp(activity: FragmentActivity) {
                     }
 
                     "scanner" -> {
+                        var diagInfo by remember { mutableStateOf("Initializing CameraX...") }
+                        val scanLocked = remember { AtomicBoolean(false) }
+
                         Text(
                             "SCAN PAIRING QR",
                             color = Emerald,
@@ -228,35 +235,98 @@ fun ZeroKeyApp(activity: FragmentActivity) {
 
                         QRScanner(
                             activity = activity,
-                          onScanned = { raw ->
-    try {
-        val json = JSONObject(raw)
+                            scanLocked = scanLocked,
+                            onDiag = { diagInfo = it },
+                            onScanned = { raw ->
+                                android.util.Log.d(
+                                    "ZeroKey-QR",
+                                    "[Stage 5] onScanned invoked: len=${raw.length}, prefix=${raw.take(32)}"
+                                )
+                                try {
+                                    if (raw.startsWith("zerokey://p?")) {
+                                        val (apiUrl, token) = parseCompactPairingUri(raw)
+                                        android.util.Log.d(
+                                            "ZeroKey-QR",
+                                            "[Stage 6] Parsed compact URI: apiUrl=$apiUrl, tokenLen=${token.length}"
+                                        )
+                                        status = "Resolving pairing request..."
+                                        resolveCompactPairing(
+                                            apiUrl = apiUrl,
+                                            token = token,
+                                            onResolved = { resolved ->
+                                                android.util.Log.d(
+                                                    "ZeroKey-QR",
+                                                    "[Stage 7] Resolved pairingId=${resolved.pairingId}"
+                                                )
+                                                ContextCompat.getMainExecutor(activity).execute {
+                                                    payload = resolved
+                                                    approvalPayload = null
+                                                    screen = "review"
+                                                    status = "Pairing QR verified."
+                                                }
+                                            },
+                                            onError = { err ->
+                                                android.util.Log.e(
+                                                    "ZeroKey-QR",
+                                                    "[Stage 7] Resolve failed: $err"
+                                                )
+                                                ContextCompat.getMainExecutor(activity).execute {
+                                                    status = "Pairing resolve failed: $err"
+                                                    scanLocked.set(false)
+                                                }
+                                            }
+                                        )
+                                    } else {
+                                        val json = JSONObject(raw)
+                                        android.util.Log.d(
+                                            "ZeroKey-QR",
+                                            "[Stage 6] Parsed legacy JSON type=${json.optString("type")}"
+                                        )
 
-        when (json.optString("type")) {
-            "ZEROKEY_PHONE_PAIRING" -> {
-                payload = parsePairingPayload(raw)
-                approvalPayload = null
-                screen = "review"
-                status = "Pairing QR verified."
-            }
+                                        when (json.optString("type")) {
+                                            "ZEROKEY_PHONE_PAIRING" -> {
+                                                payload = parsePairingPayload(raw)
+                                                approvalPayload = null
+                                                screen = "review"
+                                                status = "Pairing QR verified."
+                                            }
 
-            "ZEROKEY_LOGIN_APPROVAL" -> {
-                approvalPayload = parseLoginApprovalPayload(raw)
-                payload = null
-                screen = "review"
-                status = "Login approval QR verified."
-            }
+                                            "ZEROKEY_LOGIN_APPROVAL" -> {
+                                                approvalPayload = parseLoginApprovalPayload(raw)
+                                                payload = null
+                                                screen = "review"
+                                                status = "Login approval QR verified."
+                                            }
 
-            else -> error("Unsupported ZeroKey QR type")
-        }
-    } catch (e: Exception) {
-        status = "Invalid QR: ${e.message}"
-        android.util.Log.e("ZeroKey", "QR rejected", e)
-    }
-}
+                                            else -> error("Unsupported ZeroKey QR type")
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    android.util.Log.e("ZeroKey-QR", "[Stage 6] QR rejected: ${e.message}", e)
+                                    status = "Non-ZeroKey / Invalid QR (${raw.take(40)}): ${e.message}"
+                                    scanLocked.set(false)
+                                }
+                            }
                         )
 
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(12.dp))
+
+                        Text(
+                            diagInfo,
+                            color = Emerald,
+                            fontSize = 11.sp
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+
+                        Text(
+                            status,
+                            color = if (
+                                status.contains("failed", ignoreCase = true) ||
+                                status.contains("invalid", ignoreCase = true)
+                            ) Color(0xFFFF6B6B) else Color.White,
+                            fontSize = 13.sp
+                        )
 
                         Text(
                             "Point your camera at the ZeroKey laptop QR.",
@@ -651,18 +721,8 @@ fun ZeroKeyApp(activity: FragmentActivity) {
     }
 }
 
-private fun parsePairingPayload(raw: String): PairingPayload {
-    val json = JSONObject(raw)
-
-    require(json.optString("type") == "ZEROKEY_PHONE_PAIRING") {
-        "Wrong QR type"
-    }
-
-    require(json.optInt("version") == 1) {
-        "Unsupported QR version"
-    }
-
-    val apiUrl = json.getString("api_url").trimEnd('/')
+private fun validateBackendApiUrl(rawUrl: String): String {
+    val apiUrl = rawUrl.trim().trimEnd('/')
     val uri = Uri.parse(apiUrl)
 
     require(uri.scheme == "http" || uri.scheme == "https") {
@@ -677,7 +737,7 @@ private fun parsePairingPayload(raw: String): PairingPayload {
         "Invalid backend URL"
     }
 
-    // HTTP is accepted only for private IPv4 LAN addresses.
+    // HTTP is accepted only for private IPv4 LAN addresses (rejects localhost / 127.0.0.1).
     if (uri.scheme == "http") {
         val host = uri.host ?: error("Missing host")
         val parts = host.split(".")
@@ -698,15 +758,10 @@ private fun parsePairingPayload(raw: String): PairingPayload {
         }
     }
 
-    val pairingId = json.getString("pairing_id")
-    val userId = json.getString("user_id")
-    val laptopId = json.getString("laptop_device_id")
-    val token = json.getString("token")
+    return apiUrl
+}
 
-    UUID.fromString(pairingId)
-    UUID.fromString(userId)
-    UUID.fromString(laptopId)
-
+private fun validatePairingToken(token: String) {
     require(token.matches(Regex("^[A-Za-z0-9_-]{43}$"))) {
         "Invalid pairing token"
     }
@@ -719,6 +774,90 @@ private fun parsePairingPayload(raw: String): PairingPayload {
     require(decoded.size == 32) {
         "Invalid token length"
     }
+}
+
+private fun parseCompactPairingUri(raw: String): Pair<String, String> {
+    val uri = Uri.parse(raw)
+    require(uri.scheme == "zerokey" && uri.host == "p") {
+        "Invalid ZeroKey pairing URI"
+    }
+    val rawApiUrl = uri.getQueryParameter("u") ?: error("Missing backend URL")
+    val token = uri.getQueryParameter("t") ?: error("Missing pairing token")
+    val apiUrl = validateBackendApiUrl(rawApiUrl)
+    validatePairingToken(token)
+    return apiUrl to token
+}
+
+private fun resolveCompactPairing(
+    apiUrl: String,
+    token: String,
+    onResolved: (PairingPayload) -> Unit,
+    onError: (String) -> Unit
+) {
+    Executors.newSingleThreadExecutor().execute {
+        var connection: HttpURLConnection? = null
+        try {
+            val endpoint = URL("$apiUrl/auth/phone-pairing/resolve?token=${Uri.encode(token)}")
+            connection = (endpoint.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            val json = JSONObject(text)
+            if (code !in 200..299 || !json.optBoolean("success", false)) {
+                onError(json.optString("message", "Could not resolve pairing (HTTP $code)"))
+                return@execute
+            }
+            val data = json.getJSONObject("data")
+            val pairingId = data.getString("pairing_id")
+            val userId = data.getString("user_id")
+            val laptopId = data.getString("laptop_device_id")
+            UUID.fromString(pairingId)
+            UUID.fromString(userId)
+            UUID.fromString(laptopId)
+
+            onResolved(
+                PairingPayload(
+                    apiUrl = apiUrl,
+                    pairingId = pairingId,
+                    userId = userId,
+                    laptopDeviceId = laptopId,
+                    token = token
+                )
+            )
+        } catch (e: Exception) {
+            onError(e.message ?: "Network error while resolving pairing")
+        } finally {
+            connection?.disconnect()
+        }
+    }
+}
+
+private fun parsePairingPayload(raw: String): PairingPayload {
+    val json = JSONObject(raw)
+
+    require(json.optString("type") == "ZEROKEY_PHONE_PAIRING") {
+        "Wrong QR type"
+    }
+
+    require(json.optInt("version") == 1) {
+        "Unsupported QR version"
+    }
+
+    val apiUrl = validateBackendApiUrl(json.getString("api_url"))
+
+    val pairingId = json.getString("pairing_id")
+    val userId = json.getString("user_id")
+    val laptopId = json.getString("laptop_device_id")
+    val token = json.getString("token")
+
+    UUID.fromString(pairingId)
+    UUID.fromString(userId)
+    UUID.fromString(laptopId)
+    validatePairingToken(token)
 
     return PairingPayload(
         apiUrl = apiUrl,
@@ -928,11 +1067,14 @@ private fun submitPairing(
 @Composable
 private fun QRScanner(
     activity: FragmentActivity,
+    scanLocked: AtomicBoolean,
+    onDiag: (String) -> Unit,
     onScanned: (String) -> Unit
 ) {
-    val context = LocalContext.current
     val executor = remember { Executors.newSingleThreadExecutor() }
+    val frameCounter = remember { AtomicInteger(0) }
     val scanner = remember {
+        android.util.Log.d("ZeroKey-QR", "[Stage 2] Initializing ML Kit BarcodeScanner (FORMAT_QR_CODE)")
         val options = BarcodeScannerOptions.Builder()
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .build()
@@ -940,10 +1082,9 @@ private fun QRScanner(
         BarcodeScanning.getClient(options)
     }
 
-    val scanLocked = remember { AtomicBoolean(false) }
-
     DisposableEffect(Unit) {
         onDispose {
+            android.util.Log.d("ZeroKey-QR", "[Stage 1] Disposing QRScanner")
             scanner.close()
             executor.shutdown()
         }
@@ -965,12 +1106,23 @@ private fun QRScanner(
                 {
                     try {
                         val cameraProvider = cameraProviderFuture.get()
+                        android.util.Log.d("ZeroKey-QR", "[Stage 1] CameraProvider obtained")
 
                         val preview = Preview.Builder().build().also {
                             it.surfaceProvider = previewView.surfaceProvider
                         }
 
+                        val resolutionSelector = ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    Size(1280, 720),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                )
+                            )
+                            .build()
+
                         val analysis = ImageAnalysis.Builder()
+                            .setResolutionSelector(resolutionSelector)
                             .setBackpressureStrategy(
                                 ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
                             )
@@ -978,30 +1130,45 @@ private fun QRScanner(
 
                         analysis.setAnalyzer(executor) { imageProxy ->
                             processFrame(
-                                imageProxy,
-                                scanner,
-                                scanLocked
-                            ) { result ->
-                                ContextCompat.getMainExecutor(ctx).execute {
-                                    onScanned(result)
+                                proxy = imageProxy,
+                                scanner = scanner,
+                                scanLocked = scanLocked,
+                                frameCounter = frameCounter,
+                                onDiag = { msg ->
+                                    ContextCompat.getMainExecutor(ctx).execute { onDiag(msg) }
+                                },
+                                onResult = { result ->
+                                    ContextCompat.getMainExecutor(ctx).execute {
+                                        onScanned(result)
+                                    }
                                 }
-                            }
+                            )
                         }
 
                         cameraProvider.unbindAll()
 
-                        cameraProvider.bindToLifecycle(
+                        val camera = cameraProvider.bindToLifecycle(
                             activity,
                             CameraSelector.DEFAULT_BACK_CAMERA,
                             preview,
                             analysis
                         )
+                        android.util.Log.d(
+                            "ZeroKey-QR",
+                            "[Stage 1] Camera bound: hasFlash=${camera.cameraInfo.hasFlashUnit()}, resInfo=${analysis.resolutionInfo?.resolution}"
+                        )
+                        ContextCompat.getMainExecutor(ctx).execute {
+                            onDiag("CameraX bound (${analysis.resolutionInfo?.resolution ?: "pending"})")
+                        }
                     } catch (e: Exception) {
                         android.util.Log.e(
-                            "ZeroKey",
-                            "Camera initialization failed",
+                            "ZeroKey-QR",
+                            "[Stage 1] Camera initialization failed",
                             e
                         )
+                        ContextCompat.getMainExecutor(ctx).execute {
+                            onDiag("CameraX init failed: ${e.message}")
+                        }
                     }
                 },
                 ContextCompat.getMainExecutor(ctx)
@@ -1016,13 +1183,30 @@ private fun processFrame(
     proxy: ImageProxy,
     scanner: BarcodeScanner,
     scanLocked: AtomicBoolean,
+    frameCounter: AtomicInteger,
+    onDiag: (String) -> Unit,
     onResult: (String) -> Unit
 ) {
     val mediaImage = proxy.image
+    val count = frameCounter.incrementAndGet()
 
     if (mediaImage == null || scanLocked.get()) {
+        if (count % 30 == 1) {
+            android.util.Log.d(
+                "ZeroKey-QR",
+                "[Stage 3] Skipped frame #$count (mediaImageNull=${mediaImage == null}, locked=${scanLocked.get()})"
+            )
+        }
         proxy.close()
         return
+    }
+
+    if (count % 30 == 1) {
+        android.util.Log.d(
+            "ZeroKey-QR",
+            "[Stage 3] Frame #$count: ${proxy.width}x${proxy.height} rot=${proxy.imageInfo.rotationDegrees} fmt=${proxy.format}"
+        )
+        onDiag("Frames: $count (${proxy.width}x${proxy.height} rot=${proxy.imageInfo.rotationDegrees})")
     }
 
     val image = InputImage.fromMediaImage(
@@ -1032,16 +1216,25 @@ private fun processFrame(
 
     scanner.process(image)
         .addOnSuccessListener { barcodes ->
-            val raw = barcodes.firstOrNull()?.rawValue
+            if (barcodes.isNotEmpty()) {
+                val first = barcodes.first()
+                val raw = first.rawValue
+                android.util.Log.d(
+                    "ZeroKey-QR",
+                    "[Stage 4] ML Kit detected ${barcodes.size} barcode(s) on frame #$count: fmt=${first.format}, rawLen=${raw?.length}"
+                )
+                onDiag("Detected QR on frame #$count (len=${raw?.length ?: 0})")
 
-            if (!raw.isNullOrBlank() &&
-                scanLocked.compareAndSet(false, true)
-            ) {
-                onResult(raw)
+                if (!raw.isNullOrBlank() &&
+                    scanLocked.compareAndSet(false, true)
+                ) {
+                    onResult(raw)
+                }
             }
         }
         .addOnFailureListener {
-            android.util.Log.e("ZeroKey", "QR scanning failed", it)
+            android.util.Log.e("ZeroKey-QR", "[Stage 4] ML Kit failed on frame #$count", it)
+            onDiag("ML Kit error: ${it.message}")
         }
         .addOnCompleteListener {
             proxy.close()
