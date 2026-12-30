@@ -98,9 +98,8 @@ export async function captureEyeRegionCrop(
   const maxY = Math.max(...ys);
   const ew = Math.max(12, maxX - minX);
   const eh = Math.max(8, maxY - minY);
-
-  const padX = ew * 0.8;
-  const padY = eh * 1.8;
+  const padX = ew * 1.5;
+  const padY = eh * 3.0;
   const sx = Math.max(0, minX - padX);
   const sy = Math.max(0, minY - padY);
   const sw = Math.min(video.videoWidth - sx, ew + padX * 2);
