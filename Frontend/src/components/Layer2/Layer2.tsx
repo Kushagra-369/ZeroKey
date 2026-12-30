@@ -6,7 +6,8 @@ import {
 } from "./FaceEngine";
 import {
   saveFaceTemplate,
-  loadFaceTemplate,
+  loadFaceTemplateWithSource,
+  inspectFaceStorage,
   deleteFaceTemplate,
 } from "./FaceStorage";
 import { apiRequest } from "../../utils/api";
@@ -253,6 +254,55 @@ export default function Layer2({
     animationRef.current = requestAnimationFrame(detectFrame);
   };
 
+  const loadStoredEnrollment = async (reason: "mount" | "camera_start") => {
+    const userId = identity?.user_id;
+    const { descriptor, source } = await loadFaceTemplateWithSource(userId);
+    console.info("[ZeroKey Layer2]", {
+      event: "template_load",
+      reason,
+      mode,
+      hasUserId: Boolean(userId),
+      userIdPrefix: userId ? userId.slice(0, 8) : null,
+      source,
+      found: Boolean(descriptor),
+      origin: window.location.origin,
+    });
+
+    if (descriptor) {
+      completedDescriptorRef.current = new Float32Array(descriptor);
+      setEnrollmentSaved(true);
+      setEnrollmentComplete(true);
+      return { found: true as const, source };
+    }
+
+    completedDescriptorRef.current = null;
+    setEnrollmentSaved(false);
+    setEnrollmentComplete(false);
+    return { found: false as const, source };
+  };
+
+  useEffect(() => {
+    if (mode !== "login") return;
+    let cancelled = false;
+
+    loadStoredEnrollment("mount")
+      .then((res) => {
+        if (cancelled) return;
+        if (res.found) {
+          setMessage("Saved face enrollment loaded. Start camera to verify.");
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.error("[ZeroKey Layer2] Failed to read stored enrollment:", err);
+        setError("Could not read saved face enrollment from this browser.");
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, identity?.user_id]);
+
   const startCamera = async () => {
     setError("");
     setLoading(true);
@@ -310,20 +360,14 @@ export default function Layer2({
 
         setMessage("Loading saved face enrollment...");
 
-        const storedDescriptor = await loadFaceTemplate(identity?.user_id);
+        const loadRes = await loadStoredEnrollment("camera_start");
 
-        if (storedDescriptor) {
-          completedDescriptorRef.current = new Float32Array(
-            storedDescriptor
-          );
-          setEnrollmentSaved(true);
-          setEnrollmentComplete(true);
+        if (loadRes.found) {
           setMessage("Saved face enrollment loaded. Ready to verify.");
         } else {
-          completedDescriptorRef.current = null;
-          setEnrollmentSaved(false);
-          setEnrollmentComplete(false);
-          setError("No enrolled face template found. Complete signup first.");
+          setError(
+            "No enrolled face template found in this browser for this account. Layer 2 templates are stored locally per browser/origin — complete signup (or re-enroll) on this browser first."
+          );
           setMessage("No saved face enrollment found.");
         }
       } else {
@@ -401,7 +445,29 @@ export default function Layer2({
     setMessage("Encrypting and saving face enrollment...");
 
     try {
-      await saveFaceTemplate(Array.from(descriptor), identity?.user_id);
+      const userId = identity?.user_id;
+      await saveFaceTemplate(Array.from(descriptor), userId);
+
+      // Verify persistence immediately before advancing past Layer 2.
+      const verification = await inspectFaceStorage(userId);
+      const persisted = userId
+        ? verification.hasUserTemplate
+        : verification.hasLegacyTemplate;
+
+      console.info("[ZeroKey Layer2]", {
+        event: "enrollment_saved",
+        hasUserId: Boolean(userId),
+        userIdPrefix: userId ? userId.slice(0, 8) : null,
+        persisted,
+        source: verification.source,
+        origin: window.location.origin,
+      });
+
+      if (!persisted) {
+        throw new Error(
+          "Face template could not be verified in browser storage after saving."
+        );
+      }
 
       setEnrollmentSaved(true);
       setMessage("Face enrollment saved successfully.");
@@ -453,6 +519,16 @@ export default function Layer2({
 
     if (!matched) {
       setMessage("Face descriptors do not match.");
+      return;
+    }
+
+    if (mode === "signup") {
+      // Never skip saveFaceTemplate() when clicking TEST FACE MATCH during signup.
+      setMessage(
+        enrollmentSaved
+          ? "Test match passed. Face enrollment is saved."
+          : "Test match passed. Click SAVE ENROLLMENT to save your face template before continuing."
+      );
       return;
     }
 

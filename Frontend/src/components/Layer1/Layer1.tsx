@@ -2,6 +2,7 @@
 import { useState } from "react";
 import "./Layer1.css";
 import Layer2 from "../Layer2/Layer2";
+import { inspectFaceStorage } from "../Layer2/FaceStorage";
 import Layer3 from "../Layer3/Layer3";
 import Layer4 from "../Layer4/Layer4";
 import Layer4Totp from "../Layer4/Layer4Totp";
@@ -217,6 +218,30 @@ export default function Layer1() {
         setLayer5EnrolledMap(data.layers.layer5_components ?? {});
         if (data.enrollment_token?.token) {
             setEnrollmentToken(data.enrollment_token.token);
+        }
+
+        // Layer 2 templates are stored in browser-local IndexedDB (origin-scoped).
+        // Never silently skip Layer 2 when resuming on a browser/origin without a template.
+        const faceStorage = await inspectFaceStorage(identity.user_id);
+        const hasLocalFace = faceStorage.hasUserTemplate || faceStorage.hasLegacyTemplate;
+        console.info("[ZeroKey Layer2]", {
+            event: "resume_storage_check",
+            hasUserId: Boolean(identity.user_id),
+            userIdPrefix: identity.user_id.slice(0, 8),
+            source: faceStorage.source,
+            hasLocalFace,
+            nextServerLayer: data.next_server_layer,
+            origin: window.location.origin,
+        });
+
+        if (!hasLocalFace) {
+            setFlowMode("signup");
+            setLayer3Context({ mode: "signup", identity });
+            setStatus(
+                "No Layer 2 face enrollment found in this browser. Capture and save your face template to continue."
+            );
+            setStage("layer2");
+            return;
         }
 
         if (data.next_server_layer === "complete" && data.enrollment_completed) {
