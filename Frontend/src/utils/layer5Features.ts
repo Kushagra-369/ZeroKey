@@ -114,7 +114,17 @@ export async function captureEyeRegionCrop(
   ];
 
   // Export crisp high-res eye crop (192x104) for backend IrisCode & periocular Gabor encoding
-  const imageBase64 = cropCanvasToJpegBase64(video, sx, sy, sw, sh, 192, 104, 0.94);
+    console.log("[EYE CROP DEBUG]", {
+    video: `${video.videoWidth}x${video.videoHeight}`,
+    eye: `${ew.toFixed(1)}x${eh.toFixed(1)}`,
+    crop: `${sw.toFixed(1)}x${sh.toFixed(1)}`,
+    output: "192x104",
+    side,
+  });
+
+  const imageBase64 = cropCanvasToJpegBase64(
+    video, sx, sy, sw, sh, 192, 104, 0.94
+  );
   return { imageBase64, irisCenterRel };
 }
 
@@ -225,6 +235,9 @@ export async function capturePalmRegionCrop(
     throw new Error("Palm is too close to the camera frame edge. Center your palm.");
   }
 
+  
+
+  
   const imageBase64 = cropCanvasToJpegBase64(
     video,
     sx,
