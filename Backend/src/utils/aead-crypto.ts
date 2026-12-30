@@ -12,10 +12,18 @@ export interface EncryptedBlob {
   keyVersion: string;
 }
 
-export function encryptBuffer(purpose: KeyPurpose, plaintext: Buffer, keyVersion?: string): EncryptedBlob {
+export function encryptBuffer(
+  purpose: KeyPurpose,
+  plaintext: Buffer,
+  keyVersion?: string,
+  aad?: Buffer
+): EncryptedBlob {
   const { key, version } = getEncryptionKey(purpose, keyVersion);
   const nonce = randomBytes(NONCE_LENGTH);
   const cipher = createCipheriv(ALGORITHM, key, nonce);
+  if (aad && aad.length > 0) {
+    cipher.setAAD(aad);
+  }
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   return {
     ciphertext,
@@ -30,19 +38,33 @@ export function decryptBuffer(
   ciphertext: Buffer,
   nonce: Buffer,
   tag: Buffer,
-  keyVersion: string
+  keyVersion: string,
+  aad?: Buffer
 ): Buffer {
   if (nonce.length !== NONCE_LENGTH || tag.length !== TAG_LENGTH) {
     throw new Error(`Invalid AES-256-GCM parameters for ${purpose}.`);
   }
   const { key } = getEncryptionKey(purpose, keyVersion);
   const decipher = createDecipheriv(ALGORITHM, key, nonce);
+  if (aad && aad.length > 0) {
+    decipher.setAAD(aad);
+  }
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
 }
 
-export function encryptJson(purpose: KeyPurpose, payload: unknown, keyVersion?: string): EncryptedBlob {
-  return encryptBuffer(purpose, Buffer.from(JSON.stringify(payload), "utf8"), keyVersion);
+export function encryptJson(
+  purpose: KeyPurpose,
+  payload: unknown,
+  keyVersion?: string,
+  aad?: Buffer
+): EncryptedBlob {
+  return encryptBuffer(
+    purpose,
+    Buffer.from(JSON.stringify(payload), "utf8"),
+    keyVersion,
+    aad
+  );
 }
 
 export function decryptJson<T = unknown>(
@@ -50,8 +72,9 @@ export function decryptJson<T = unknown>(
   ciphertext: Buffer,
   nonce: Buffer,
   tag: Buffer,
-  keyVersion: string
+  keyVersion: string,
+  aad?: Buffer
 ): T {
-  const raw = decryptBuffer(purpose, ciphertext, nonce, tag, keyVersion);
+  const raw = decryptBuffer(purpose, ciphertext, nonce, tag, keyVersion, aad);
   return JSON.parse(raw.toString("utf8")) as T;
 }

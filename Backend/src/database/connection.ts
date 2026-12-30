@@ -23,6 +23,10 @@ export const db = new Pool({
   database: process.env.PGDATABASE,
   user: process.env.PGUSER,
   password: process.env.PGPASSWORD,
+  ssl:
+    process.env.PGSSLMODE?.toLowerCase() === "require"
+      ? { rejectUnauthorized: false }
+      : undefined,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,

@@ -49,7 +49,9 @@ app.use(
   })
 );
 
-// Layer 5 signature/descriptor JSON payloads are compact; 256kb avoids rejecting multi-sample enrollments.
+// Scoped higher JSON limit ONLY for Layer 5 multi-frame raw biometric image/signature payloads.
+app.use("/api/auth/layer5", express.json({ limit: "6mb" }));
+// All other routes remain strictly capped at 256kb.
 app.use(express.json({ limit: "256kb" }));
 
 // Separate higher-budget rate limiter for Layer 3 status polling (prevents HTTP 429 during QR waits)
@@ -72,7 +74,8 @@ const apiLimiter = rateLimit({
   skip: (req) =>
     req.method === "GET" &&
     (/^\/auth\/(phone-pairing|approvals)\/[^/]+\/status$/.test(req.path) ||
-      /^\/auth\/totp\/enroll\/[^/]+\/status$/.test(req.path)),
+      /^\/auth\/totp\/enroll\/[^/]+\/status$/.test(req.path) ||
+      /^\/auth\/layer5\/login\/status\/[^/]+$/.test(req.path)),
   message: {
     success: false,
     message: "Too many requests. Please try again later.",
@@ -112,12 +115,37 @@ const totpConfirmLimiter = rateLimit({
   },
 });
 
+const layer5EnrollLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many Layer 5 enrollment attempts. Please wait before trying again.",
+  },
+});
+
+const layer5VerifyLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 25,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many Layer 5 verification attempts. Please wait before trying again.",
+  },
+});
+
 app.use("/api/auth/phone-pairing/resolve", resolveLimiter);
 app.use("/api/auth/phone-pairing/:pairingId/status", pollLimiter);
 app.use("/api/auth/approvals/:id/status", pollLimiter);
 app.use("/api/auth/totp/enroll/:enrollmentId/status", pollLimiter);
 app.use("/api/auth/totp/enroll/confirm", totpConfirmLimiter);
 app.use("/api/auth/totp/login/verify/:approvalId", totpVerifyLimiter);
+app.use("/api/auth/layer5/login/status/:approvalId", pollLimiter);
+app.use("/api/auth/layer5/enroll/:component", layer5EnrollLimiter);
+app.use("/api/auth/layer5/login/verify/:approvalId/:component", layer5VerifyLimiter);
 app.use("/api", apiLimiter);
 
 // Health check

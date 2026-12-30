@@ -95,7 +95,8 @@ router.post(
   TotpController.verifyLogin
 );
 
-// Layer 5 — Five separately enrolled & verified experimental RGB/behavioral components
+// Layer 5 — Five independent biometric factors verified by Python BiometricService:
+// left_eye, right_eye, left_palm, right_palm, signature.
 router.post(
   "/layer5/enroll/:component",
   requireAuthOrFlowToken(["enrollment_flow", "layer5_enroll"]),
@@ -105,6 +106,11 @@ router.post(
   "/layer5/login/challenge/:approvalId/:component",
   requireFlowToken(["login_flow"]),
   Layer5Controller.createLoginChallenge
+);
+router.get(
+  "/layer5/login/status/:approvalId",
+  requireFlowToken(["login_flow"]),
+  Layer5Controller.getLoginStatus
 );
 router.post(
   "/layer5/login/verify/:approvalId/:component",

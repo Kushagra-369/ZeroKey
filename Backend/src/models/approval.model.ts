@@ -267,16 +267,28 @@ export class ApprovalModel {
             AND v.consumed_at IS NOT NULL
         )
         AND (
+          SELECT COUNT(DISTINCT lc.component)
+          FROM layer5_credentials lc
+          WHERE lc.user_id = c.user_id
+            AND lc.status = 'active'
+            AND lc.is_legacy = FALSE
+            AND lc.is_authoritative = TRUE
+            AND lc.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
+        ) = 5
+        AND (
           SELECT COUNT(DISTINCT l.component)
           FROM layer5_login_verifications l
           WHERE l.approval_id = a.id
+            AND l.challenge_id = c.id
             AND l.user_id = c.user_id
             AND l.device_id = c.device_id
+            AND l.is_authoritative = TRUE
             AND l.status = 'verified'
             AND l.verified_at IS NOT NULL
             AND l.consumed_at IS NULL
-            AND l.component IN ('left_palm', 'right_palm', 'both_eyes_iris', 'normal_signature')
-        ) = 4
+            AND l.expires_at > NOW()
+            AND l.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
+        ) = 5
       RETURNING a.id, a.final_challenge_expires_at;
     `;
 
@@ -368,16 +380,28 @@ export class ApprovalModel {
               AND v.consumed_at IS NOT NULL
           )
           AND (
+            SELECT COUNT(DISTINCT lc.component)
+            FROM layer5_credentials lc
+            WHERE lc.user_id = c.user_id
+              AND lc.status = 'active'
+              AND lc.is_legacy = FALSE
+              AND lc.is_authoritative = TRUE
+              AND lc.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
+          ) = 5
+          AND (
             SELECT COUNT(DISTINCT l.component)
             FROM layer5_login_verifications l
             WHERE l.approval_id = a.id
+              AND l.challenge_id = c.id
               AND l.user_id = c.user_id
               AND l.device_id = c.device_id
+              AND l.is_authoritative = TRUE
               AND l.status = 'verified'
               AND l.verified_at IS NOT NULL
               AND l.consumed_at IS NULL
-              AND l.component IN ('left_palm', 'right_palm', 'both_eyes_iris', 'normal_signature')
-          ) = 4
+              AND l.expires_at > NOW()
+              AND l.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
+          ) = 5
           AND target.device_status = 'active'
           AND phone.device_status = 'active'
           AND target.key_algorithm = 'Ed25519'
@@ -530,6 +554,7 @@ export class ApprovalModel {
           JSON.stringify({
             approval_id: approvalId,
             layer4_method: layer4Method,
+            layer5_method: "five_factor_biometric_v2",
             layers_verified: [1, 2, 3, 4, 5],
           }),
         ]

@@ -11,10 +11,11 @@ import { AuthEventModel } from "../models/auth-event.model";
 import { getLayer4Method, isTotpLayer4 } from "../utils/layer4-config";
 
 export const LAYER5_COMPONENTS = [
+  "left_eye",
+  "right_eye",
   "left_palm",
   "right_palm",
-  "both_eyes_iris",
-  "normal_signature",
+  "signature",
 ] as const;
 
 export class EnrollmentController {
@@ -114,11 +115,18 @@ export class EnrollmentController {
         layer4Enrolled = voiceRes.rows.length > 0;
       }
 
-      // Layer 5: all 5 separately enrolled components
-      const l5Res = await db.query<{ component: string; is_experimental: boolean }>(
-        `SELECT component, is_experimental
+      // Layer 5: all 5 independent non-legacy biometric factors
+      const l5Res = await db.query<{
+        component: string;
+        is_legacy: boolean;
+        is_authoritative: boolean;
+      }>(
+        `SELECT component, is_legacy, is_authoritative
          FROM layer5_credentials
-         WHERE user_id = $1 AND status = 'active'`,
+         WHERE user_id = $1
+           AND status = 'active'
+           AND is_legacy = FALSE
+           AND is_authoritative = TRUE`,
         [user_id]
       );
       const enrolledSet = new Set(l5Res.rows.map((r) => r.component));
@@ -166,6 +174,7 @@ export class EnrollmentController {
             layer4_method: layer4Method,
             layer5: layer5Complete,
             layer5_components: layer5Components,
+            layer5_experimental_rgb_disabled: true,
           },
           enrollment_completed: Boolean(dev.enrollment_completed_at) && nextServerLayer === "complete",
           enrollment_completed_at: dev.enrollment_completed_at,
@@ -239,14 +248,17 @@ export class EnrollmentController {
       const l5Res = await db.query<{ cnt: number }>(
         `SELECT COUNT(DISTINCT component)::int AS cnt
          FROM layer5_credentials
-         WHERE user_id = $1 AND status = 'active'
+         WHERE user_id = $1
+           AND status = 'active'
+           AND is_legacy = FALSE
+           AND is_authoritative = TRUE
            AND component = ANY($2::varchar[])`,
         [userId, [...LAYER5_COMPONENTS]]
       );
       if ((l5Res.rows[0]?.cnt ?? 0) < LAYER5_COMPONENTS.length) {
         return res.status(409).json({
           success: false,
-          message: `Layer 5 requires all ${LAYER5_COMPONENTS.length} components enrolled.`,
+          message: `Layer 5 requires all ${LAYER5_COMPONENTS.length} biometric factors enrolled (left_eye, right_eye, left_palm, right_palm, signature).`,
         });
       }
 

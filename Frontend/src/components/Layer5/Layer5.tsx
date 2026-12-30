@@ -1,23 +1,60 @@
 import { useEffect, useRef, useState } from "react";
 import { apiRequest } from "../../utils/api";
 import {
-  extractBothEyesDescriptor,
-  extractPalmRegionDescriptor,
-  extractSignatureFeatures,
+  captureEyeRegionCrop,
+  capturePalmRegionCrop,
+  captureSequentialFrames,
   type SignaturePoint,
 } from "../../utils/layer5Features";
 
 export type Layer5ComponentName =
+  | "left_eye"
+  | "right_eye"
   | "left_palm"
   | "right_palm"
-  | "both_eyes_iris"
-  | "normal_signature";
+  | "signature";
 
-const COMPONENTS: { id: Layer5ComponentName; label: string; kind: "camera" | "signature" }[] = [
-  { id: "left_palm", label: "1. Left Palm (Experimental RGB)", kind: "camera" },
-  { id: "right_palm", label: "2. Right Palm (Experimental RGB)", kind: "camera" },
-  { id: "both_eyes_iris", label: "3. Both Eyes Region (Experimental RGB)", kind: "camera" },
-  { id: "normal_signature", label: "4. Handwritten Signature", kind: "signature" },
+const COMPONENTS: {
+  id: Layer5ComponentName;
+  label: string;
+  kind: "eye" | "palm" | "signature";
+  side?: "left" | "right";
+  algoLabel: string;
+}[] = [
+  {
+    id: "left_eye",
+    label: "1. Left Eye",
+    kind: "eye",
+    side: "left",
+    algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
+  },
+  {
+    id: "right_eye",
+    label: "2. Right Eye",
+    kind: "eye",
+    side: "right",
+    algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
+  },
+  {
+    id: "left_palm",
+    label: "3. Left Palm",
+    kind: "palm",
+    side: "left",
+    algoLabel: "CompCode 6-Orientation 2D Gabor",
+  },
+  {
+    id: "right_palm",
+    label: "4. Right Palm",
+    kind: "palm",
+    side: "right",
+    algoLabel: "CompCode 6-Orientation 2D Gabor",
+  },
+  {
+    id: "signature",
+    label: "5. Signature",
+    kind: "signature",
+    algoLabel: "Multivariate Kinematic DTW",
+  },
 ];
 
 type Layer5Props = {
@@ -30,8 +67,8 @@ type Layer5Props = {
 };
 
 const cardStyle: React.CSSProperties = {
-  maxWidth: "820px",
-  margin: "32px auto 0",
+  maxWidth: "860px",
+  margin: "28px auto 0",
   padding: "28px",
   borderRadius: "18px",
   border: "1px solid #20372B",
@@ -72,23 +109,29 @@ export default function Layer5({
   const drawingRef = useRef(false);
 
   const [completed, setCompleted] = useState<Record<Layer5ComponentName, boolean>>({
+    left_eye: Boolean(initialEnrolled?.left_eye),
+    right_eye: Boolean(initialEnrolled?.right_eye),
     left_palm: Boolean(initialEnrolled?.left_palm),
     right_palm: Boolean(initialEnrolled?.right_palm),
-    both_eyes_iris: Boolean(initialEnrolled?.both_eyes_iris),
-    normal_signature: Boolean(initialEnrolled?.normal_signature),
+    signature: Boolean(initialEnrolled?.signature),
   });
 
   const firstPending =
-    COMPONENTS.find((c) => !completed[c.id])?.id ?? "left_palm";
+    COMPONENTS.find((c) => !completed[c.id])?.id ?? "left_eye";
   const [active, setActive] = useState<Layer5ComponentName>(firstPending);
 
   const [cameraOn, setCameraOn] = useState(false);
-  const [camSamples, setCamSamples] = useState<number[][]>([]);
+  const [eyeSamples, setEyeSamples] = useState<{ imageBase64: string; irisCenterRel: [number, number] }[]>([]);
+  const [palmSamples, setPalmSamples] = useState<string[]>([]);
+  const [palmSideConfirmed, setPalmSideConfirmed] = useState(false);
 
   const [strokes, setStrokes] = useState<SignaturePoint[][]>([]);
-  const [sigSamples, setSigSamples] = useState<{ vector: number[]; strokeCount: number }[]>([]);
+  const [sigSamples, setSigSamples] = useState<SignaturePoint[][][]>([]);
+  const [lastPointerType, setLastPointerType] = useState<string>("unknown");
 
+  const [challengeToken, setChallengeToken] = useState<string>("");
   const [promptText, setPromptText] = useState<string>("");
+  const [remainingAttempts, setRemainingAttempts] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -106,19 +149,33 @@ export default function Layer5({
     return () => stopCamera();
   }, []);
 
-  // Reset transient capture buffers when switching components
+  function clearCanvas() {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.fillStyle = "#07100B";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    setStrokes([]);
+  }
+
   useEffect(() => {
-    setCamSamples([]);
+    setEyeSamples([]);
+    setPalmSamples([]);
+    setPalmSideConfirmed(false);
     setStrokes([]);
     setSigSamples([]);
+    setChallengeToken("");
+    setPromptText("");
+    setRemainingAttempts(null);
     setError("");
-    if (activeMeta.kind !== "camera") {
+    if (activeMeta.kind === "signature") {
       stopCamera();
     }
     clearCanvas();
   }, [active, activeMeta.kind]);
 
-  // In login mode, fetch per-component challenge when active component changes
+  // In login mode, request a fresh single-use backend challenge bound to this user/approval/factor
   useEffect(() => {
     if (mode !== "login" || !approvalId || !flowToken || completed[active]) return;
     let cancelled = false;
@@ -130,10 +187,12 @@ export default function Layer5({
         const res = await apiRequest<{
           already_verified?: boolean;
           data: {
+            challenge?: string;
             prompt?: string;
+            remaining_attempts?: number;
             progress?: Record<Layer5ComponentName, string>;
           };
-        }>(`/auth/layer5/login/challenge/${approvalId}/${active}`, {
+        }>(`/auth/layer5/login/challenge/${encodeURIComponent(approvalId!)}/${active}`, {
           flowToken: flowToken ?? undefined,
           body: {},
         });
@@ -142,7 +201,11 @@ export default function Layer5({
           markDone(active, res.data?.progress);
           return;
         }
+        setChallengeToken(res.data?.challenge || "");
         setPromptText(res.data?.prompt || "");
+        if (typeof res.data?.remaining_attempts === "number") {
+          setRemainingAttempts(res.data.remaining_attempts);
+        }
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Could not load Layer 5 challenge.");
@@ -185,10 +248,10 @@ export default function Layer5({
     setBusy(true);
     try {
       if (mode === "signup") {
-        setStatus("All 5 Layer 5 components enrolled! Finalizing signup...");
+        setStatus("All 5 Layer 5 biometric factors enrolled! Finalizing signup...");
         await onSignupComplete();
       } else {
-        setStatus("All 5 Layer 5 components verified! Completing login...");
+        setStatus("All 5 Layer 5 biometric factors verified on backend! Completing login...");
         await onLoginVerified();
       }
     } catch (err) {
@@ -202,7 +265,7 @@ export default function Layer5({
     setError("");
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
         audio: false,
       });
       streamRef.current = stream;
@@ -216,49 +279,77 @@ export default function Layer5({
     }
   }
 
-  async function captureCameraFrame() {
+  async function handleCameraAction() {
     if (!videoRef.current || !cameraOn) {
       setError("Start the camera first.");
       return;
     }
+    if (activeMeta.kind === "palm" && !palmSideConfirmed) {
+      setError(
+        `Confirm you are presenting your ${activeMeta.side?.toUpperCase()} palm (not the opposite hand).`
+      );
+      return;
+    }
+
     setBusy(true);
     setError("");
     try {
-      const vec =
-        active === "both_eyes_iris"
-          ? await extractBothEyesDescriptor(videoRef.current)
-          : extractPalmRegionDescriptor(videoRef.current);
-
-      if (mode === "signup") {
-        const next = [...camSamples, vec];
-        setCamSamples(next);
-        setStatus(`Captured sample ${next.length}/3 for ${activeMeta.label}.`);
-      } else {
-        await submitLoginPayload({ vector: vec });
+      if (activeMeta.kind === "eye" && activeMeta.side) {
+        if (mode === "signup") {
+          setStatus(`Capturing ${activeMeta.label} sample...`);
+          const crop = await captureEyeRegionCrop(videoRef.current, activeMeta.side);
+          const next = [...eyeSamples, crop];
+          setEyeSamples(next);
+          setStatus(`Captured ${activeMeta.label} sample ${next.length}/3.`);
+        } else {
+          setStatus(`Capturing 3 sequential live ${activeMeta.label} frames for verification & liveness...`);
+          const frames = await captureSequentialFrames(
+            () => captureEyeRegionCrop(videoRef.current!, activeMeta.side!),
+            3,
+            300
+          );
+          await submitLoginPayload({
+            images: frames.map((f) => f.imageBase64),
+            iris_centers: frames.map((f) => f.irisCenterRel),
+          });
+        }
+      } else if (activeMeta.kind === "palm" && activeMeta.side) {
+        if (mode === "signup") {
+          const crop = await capturePalmRegionCrop(videoRef.current, activeMeta.side);
+          const next = [...palmSamples, crop.imageBase64];
+          setPalmSamples(next);
+          setStatus(`Captured ${activeMeta.label} sample ${next.length}/3.`);
+        } else {
+          setStatus(`Capturing 3 sequential live ${activeMeta.label} frames for verification & liveness...`);
+          const frames = await captureSequentialFrames(
+            () => capturePalmRegionCrop(videoRef.current!, activeMeta.side!),
+            3,
+            320
+          );
+          await submitLoginPayload({
+            images: frames.map((f) => f.imageBase64),
+            handedness: activeMeta.side,
+          });
+        }
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Capture failed.");
+      setError(err instanceof Error ? err.message : "Capture or verification failed.");
     } finally {
       setBusy(false);
     }
   }
 
-  function clearCanvas() {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    ctx.fillStyle = "#07100B";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    setStrokes([]);
-  }
-
   function getCanvasPos(e: React.PointerEvent<HTMLCanvasElement>): SignaturePoint {
     const rect = e.currentTarget.getBoundingClientRect();
+    setLastPointerType(e.pointerType || "unknown");
     return {
       x: ((e.clientX - rect.left) / rect.width) * e.currentTarget.width,
       y: ((e.clientY - rect.top) / rect.height) * e.currentTarget.height,
       t: performance.now(),
+      pressure: e.pressure,
+      tiltX: e.tiltX,
+      tiltY: e.tiltY,
+      pointerType: e.pointerType,
     };
   }
 
@@ -279,7 +370,7 @@ export default function Layer5({
       const ctx = canvasRef.current?.getContext("2d");
       if (ctx && prevPt) {
         ctx.strokeStyle = "#00E59B";
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = Math.max(1.5, Math.min(4.5, (pt.pressure || 0.5) * 4));
         ctx.lineCap = "round";
         ctx.beginPath();
         ctx.moveTo(prevPt.x, prevPt.y);
@@ -296,25 +387,26 @@ export default function Layer5({
   }
 
   async function captureSignatureSample() {
+    const totalPts = strokes.reduce((s, st) => s + st.length, 0);
+    if (totalPts < 16) {
+      setError("Signature is too short. Draw your full natural signature.");
+      return;
+    }
     setError("");
-    try {
-      const feat = extractSignatureFeatures(strokes);
-      if (mode === "signup") {
-        const next = [...sigSamples, feat];
-        setSigSamples(next);
-        clearCanvas();
-        setStatus(`Captured signature sample ${next.length}/2.`);
-      } else {
-        setBusy(true);
-        await submitLoginPayload({
-          vector: feat.vector,
-          stroke_count: feat.strokeCount,
-        });
+    if (mode === "signup") {
+      const next = [...sigSamples, strokes];
+      setSigSamples(next);
+      clearCanvas();
+      setStatus(`Added signature sample ${next.length}/3.`);
+    } else {
+      setBusy(true);
+      try {
+        await submitLoginPayload({ strokes });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Signature verification failed.");
+      } finally {
+        setBusy(false);
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Invalid signature.");
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -327,31 +419,42 @@ export default function Layer5({
     setError("");
     try {
       let body: Record<string, unknown> = {};
-      if (activeMeta.kind === "camera") {
-        if (camSamples.length < 3) throw new Error("Capture 3 camera samples first.");
-        body = { samples: camSamples };
-      } else if (activeMeta.kind === "signature") {
-        if (sigSamples.length < 2) throw new Error("Capture 2 signature samples first.");
-        const avgStrokes = Math.round(
-          sigSamples.reduce((s, x) => s + x.strokeCount, 0) / sigSamples.length
-        );
+      if (activeMeta.kind === "eye") {
+        if (eyeSamples.length < 3) throw new Error("Capture 3 eye samples first.");
         body = {
-          samples: sigSamples.map((s) => s.vector),
-          stroke_count: Math.max(1, avgStrokes),
+          images: eyeSamples.map((s) => s.imageBase64),
+          iris_centers: eyeSamples.map((s) => s.irisCenterRel),
         };
+      } else if (activeMeta.kind === "palm" && activeMeta.side) {
+        if (palmSamples.length < 3) throw new Error("Capture 3 palm samples first.");
+        body = {
+          images: palmSamples,
+          handedness: activeMeta.side,
+        };
+      } else if (activeMeta.kind === "signature") {
+        if (sigSamples.length < 3) throw new Error("Capture 3 signature samples first.");
+        body = { samples: sigSamples };
       }
 
       const res = await apiRequest<{
         data: {
           progress: Record<Layer5ComponentName, boolean>;
           all_complete: boolean;
+          has_real_pressure?: boolean;
         };
       }>(`/auth/layer5/enroll/${active}`, {
         flowToken,
         body,
       });
 
-      setStatus(`Enrolled ${activeMeta.label}.`);
+      const pressureNote =
+        active === "signature"
+          ? res.data.has_real_pressure
+            ? " (hardware pen pressure captured)"
+            : " (trajectory & timing only; no variable hardware pressure detected)"
+          : "";
+
+      setStatus(`Enrolled ${activeMeta.label}${pressureNote}.`);
       markDone(active, res.data.progress);
       await finishAllIfReady(res.data.all_complete);
     } catch (err) {
@@ -361,32 +464,33 @@ export default function Layer5({
     }
   }
 
-  async function submitLoginPayload(body: Record<string, unknown>) {
-    if (!flowToken || !approvalId) {
-      throw new Error("Missing login flow token or approval ID.");
+  async function submitLoginPayload(payload: Record<string, unknown>) {
+    if (!flowToken || !approvalId || !challengeToken) {
+      throw new Error("Missing login flow token, approval ID, or challenge.");
     }
     const res = await apiRequest<{
       verified: boolean;
       data: {
-        score?: number;
-        threshold?: number;
         progress: Record<Layer5ComponentName, string>;
         all_verified: boolean;
       };
-    }>(`/auth/layer5/login/verify/${approvalId}/${active}`, {
+    }>(`/auth/layer5/login/verify/${encodeURIComponent(approvalId)}/${active}`, {
       flowToken,
-      body,
+      body: { challenge: challengeToken, ...payload },
     });
 
-    setStatus(
-      `Verified ${activeMeta.label} (score ${res.data.score?.toFixed(2) ?? "ok"}).`
-    );
+    setStatus(`Verified ${activeMeta.label}.`);
     markDone(active, res.data.progress);
     await finishAllIfReady(res.data.all_verified);
   }
 
-
   const doneCount = COMPONENTS.filter((c) => completed[c.id]).length;
+  const sampleCount =
+    activeMeta.kind === "eye"
+      ? eyeSamples.length
+      : activeMeta.kind === "palm"
+        ? palmSamples.length
+        : sigSamples.length;
 
   return (
     <main
@@ -399,28 +503,33 @@ export default function Layer5({
         fontFamily: "Inter, system-ui, sans-serif",
       }}
     >
-      <header style={{ maxWidth: "820px", margin: "0 auto" }}>
+      <header style={{ maxWidth: "860px", margin: "0 auto" }}>
         <div style={{ color: "#00E59B", fontSize: "12px", fontWeight: 800, letterSpacing: "4px" }}>
           ZERO<span style={{ color: "#F4FFF9" }}>KEY</span>
         </div>
         <p style={{ color: "#A6B8AD", fontSize: "12px" }}>
-          LAYER 05 / 05 · MULTI-FACTOR BIOMETRIC &amp; BEHAVIORAL ({doneCount}/5 COMPLETE)
+          LAYER 05 / 05 · INDEPENDENT 5-FACTOR BIOMETRIC RECOGNITION ({doneCount}/5 COMPLETE)
         </p>
       </header>
 
       <section style={cardStyle}>
         <div
           style={{
-            padding: "10px 14px",
+            padding: "11px 14px",
             borderRadius: "10px",
             border: "1px solid #4A3E1D",
             background: "#1B1609",
             color: "#F5D076",
             fontSize: "12px",
+            lineHeight: 1.45,
             marginBottom: "18px",
           }}
         >
-          Experimental RGB-webcam &amp; behavioral signals only (not true NIR palm-vein or dedicated iris hardware).
+          <strong>Validation notice:</strong> All 5 factors are extracted &amp; matched on the
+          backend Python <code>BiometricService</code> with AES-256-GCM AAD-bound templates and
+          multi-frame motion checks. Consumer RGB webcams lack 850nm NIR iris/palm-vein optics;
+          software liveness and baseline thresholds are <strong>not yet calibrated</strong> on
+          large multi-subject biometric datasets.
         </div>
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "20px" }}>
@@ -450,12 +559,19 @@ export default function Layer5({
           })}
         </div>
 
-        <h2 style={{ marginTop: 0 }}>{activeMeta.label}</h2>
+        <h2 style={{ margin: "0 0 4px" }}>{activeMeta.label}</h2>
+        <p style={{ color: "#91A69A", fontSize: "12px", marginTop: 0 }}>
+          Method: {activeMeta.algoLabel}
+          {mode === "login" && remainingAttempts !== null
+            ? ` · Remaining attempts: ${remainingAttempts}`
+            : ""}
+        </p>
+
         {promptText && mode === "login" && (
           <p style={{ color: "#00E59B", fontSize: "14px" }}>{promptText}</p>
         )}
 
-        {activeMeta.kind === "camera" && (
+        {(activeMeta.kind === "eye" || activeMeta.kind === "palm") && (
           <div>
             <div style={{ position: "relative", maxWidth: "480px", marginBottom: "14px" }}>
               <video
@@ -469,7 +585,47 @@ export default function Layer5({
                   background: "#050806",
                 }}
               />
+              {cameraOn && activeMeta.kind === "palm" && (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: "24%",
+                    top: "18%",
+                    width: "52%",
+                    height: "64%",
+                    border: "2px dashed #00E59B",
+                    borderRadius: "16px",
+                    pointerEvents: "none",
+                  }}
+                />
+              )}
             </div>
+
+            {activeMeta.kind === "palm" && (
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  fontSize: "12px",
+                  color: "#A6B8AD",
+                  marginBottom: "12px",
+                  cursor: "pointer",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={palmSideConfirmed}
+                  onChange={(e) => setPalmSideConfirmed(e.target.checked)}
+                />
+                I confirm I am presenting my{" "}
+                <strong style={{ color: "#F4FFF9" }}>
+                  {activeMeta.side?.toUpperCase()} PALM
+                </strong>{" "}
+                (open palm lines facing camera).
+              </label>
+            )}
+
             <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
               {!cameraOn ? (
                 <button style={btnSecondary} onClick={startCamera} disabled={busy}>
@@ -477,17 +633,17 @@ export default function Layer5({
                 </button>
               ) : (
                 <>
-                  <button style={btnSecondary} onClick={captureCameraFrame} disabled={busy}>
+                  <button style={btnSecondary} onClick={handleCameraAction} disabled={busy}>
                     {mode === "signup"
-                      ? `CAPTURE SAMPLE (${camSamples.length}/3)`
-                      : "CAPTURE & VERIFY →"}
+                      ? `CAPTURE SAMPLE (${sampleCount}/3)`
+                      : "CAPTURE 3 LIVE FRAMES & VERIFY →"}
                   </button>
                   <button style={btnSecondary} onClick={stopCamera} disabled={busy}>
                     STOP CAMERA
                   </button>
                 </>
               )}
-              {mode === "signup" && camSamples.length >= 3 && (
+              {mode === "signup" && sampleCount >= 3 && (
                 <button style={btnPrimary} onClick={submitEnrollment} disabled={busy}>
                   {busy ? "SAVING..." : `SAVE ${activeMeta.label.toUpperCase()} →`}
                 </button>
@@ -498,6 +654,12 @@ export default function Layer5({
 
         {activeMeta.kind === "signature" && (
           <div>
+            <p style={{ color: "#91A69A", fontSize: "11px", marginTop: 0 }}>
+              Input detected: <strong>{lastPointerType}</strong>{" "}
+              {lastPointerType === "pen"
+                ? "(hardware pressure may be used if variable)"
+                : "(mouse/touch: trajectory, direction, and timing used — pressure is NOT claimed)"}
+            </p>
             <canvas
               ref={canvasRef}
               width={520}
@@ -524,10 +686,10 @@ export default function Layer5({
               </button>
               <button style={btnSecondary} onClick={captureSignatureSample} disabled={busy}>
                 {mode === "signup"
-                  ? `ADD SIGNATURE SAMPLE (${sigSamples.length}/2)`
+                  ? `ADD SIGNATURE SAMPLE (${sigSamples.length}/3)`
                   : "VERIFY SIGNATURE →"}
               </button>
-              {mode === "signup" && sigSamples.length >= 2 && (
+              {mode === "signup" && sigSamples.length >= 3 && (
                 <button style={btnPrimary} onClick={submitEnrollment} disabled={busy}>
                   {busy ? "SAVING..." : "SAVE SIGNATURE →"}
                 </button>

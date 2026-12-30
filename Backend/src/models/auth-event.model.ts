@@ -20,6 +20,8 @@ export type AuthEventType =
   | "device_rejection"
   | "totp_enrollment"
   | "totp_verification"
+  | "layer5_enrollment"
+  | "layer5_verification"
   | "vault_created"
   | "vault_access"
   | "vault_update"
