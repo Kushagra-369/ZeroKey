@@ -21,41 +21,41 @@ const COMPONENTS: {
   side?: "left" | "right";
   algoLabel: string;
 }[] = [
-  {
-    id: "left_eye",
-    label: "1. Left Eye",
-    kind: "eye",
-    side: "left",
-    algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
-  },
-  {
-    id: "right_eye",
-    label: "2. Right Eye",
-    kind: "eye",
-    side: "right",
-    algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
-  },
-  {
-    id: "left_palm",
-    label: "3. Left Palm",
-    kind: "palm",
-    side: "left",
-    algoLabel: "CompCode 6-Orientation 2D Gabor",
-  },
-  {
-    id: "right_palm",
-    label: "4. Right Palm",
-    kind: "palm",
-    side: "right",
-    algoLabel: "CompCode 6-Orientation 2D Gabor",
-  },
-  {
-    id: "signature",
-    label: "5. Signature",
-    kind: "signature",
-    algoLabel: "Multivariate Kinematic DTW",
-  },
-];
+    {
+      id: "left_eye",
+      label: "1. Left Eye",
+      kind: "eye",
+      side: "left",
+      algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
+    },
+    {
+      id: "right_eye",
+      label: "2. Right Eye",
+      kind: "eye",
+      side: "right",
+      algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
+    },
+    {
+      id: "left_palm",
+      label: "3. Left Palm",
+      kind: "palm",
+      side: "left",
+      algoLabel: "CompCode 6-Orientation 2D Gabor",
+    },
+    {
+      id: "right_palm",
+      label: "4. Right Palm",
+      kind: "palm",
+      side: "right",
+      algoLabel: "CompCode 6-Orientation 2D Gabor",
+    },
+    {
+      id: "signature",
+      label: "5. Signature",
+      kind: "signature",
+      algoLabel: "Multivariate Kinematic DTW",
+    },
+  ];
 
 type Layer5Props = {
   mode: "signup" | "login";
@@ -465,8 +465,12 @@ export default function Layer5({
   }
 
   async function submitLoginPayload(payload: Record<string, unknown>) {
-    if (!flowToken || !approvalId || !challengeToken) {
-      throw new Error("Missing login flow token, approval ID, or challenge.");
+    if (!flowToken || !approvalId) {
+      throw new Error("Login session expired. Restart login.");
+    }
+
+    if (!challengeToken) {
+      throw new Error("Challenge is loading. Please wait a moment and try again.");
     }
     const res = await apiRequest<{
       verified: boolean;
