@@ -46,3 +46,107 @@ body {
   overflow-y: auto;
   background: #080e0c;
 }
+
+/* Permanent Android Download QR */
+.zerokey-download-qr {
+  position: fixed;
+  top: 24px;
+  right: 24px;
+  z-index: 1000;
+
+  width: 174px;
+  padding: 13px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+
+  color: #dce7df;
+  text-decoration: none;
+
+  background: rgba(10, 18, 14, 0.88);
+  border: 1px solid rgba(190, 210, 195, 0.35);
+  border-radius: 13px;
+
+  backdrop-filter: blur(14px);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+
+  transition:
+    transform 0.25s ease,
+    border-color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.zerokey-download-qr:hover {
+  transform: translateY(-3px);
+  border-color: #a8d5b5;
+  box-shadow: 0 12px 35px rgba(0, 0, 0, 0.45);
+}
+
+.qr-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 2px;
+}
+
+.qr-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #78d99a;
+  box-shadow: 0 0 9px #78d99a;
+}
+
+.qr-image-container {
+  background: white;
+  padding: 5px;
+  border-radius: 6px;
+  line-height: 0;
+}
+
+.qr-download-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  color: #a8d5b5;
+}
+
+.qr-version-label {
+  font-size: 8px;
+  letter-spacing: 1.5px;
+  color: #89968d;
+}
+
+/* Mobile responsive */
+@media (max-width: 600px) {
+  .zerokey-download-qr {
+    top: 12px;
+    right: 12px;
+    width: 126px;
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .qr-image-container svg {
+    width: 88px;
+    height: 88px;
+  }
+
+  .qr-heading {
+    font-size: 8px;
+    letter-spacing: 1px;
+  }
+
+  .qr-download-label {
+    font-size: 8px;
+  }
+
+  .qr-version-label {
+    font-size: 7px;
+  }
+}

@@ -1,11 +1,11 @@
 
-import { Suspense,lazy, useRef, useState, useEffect } from "react";
+import { Suspense, lazy, useRef, useState, useEffect } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { Environment } from "@react-three/drei";
 import { AnimatePresence, motion } from "framer-motion";
 import * as THREE from "three";
 import "./Start.css";
-
+import { QRCodeSVG } from "qrcode.react";
 const Layer1 = lazy(() => import("../Layer1/Layer1"));
 function LockingBolt({
   position,
@@ -449,6 +449,42 @@ export default function Start() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {/* Permanent Android App Download QR */}
+      <motion.a
+        href="https://github.com/Kushagra-369/ZeroKey/releases/latest/download/ZeroKey.apk"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="zerokey-download-qr"
+        initial={{ opacity: 0, y: -12 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.6 }}
+        aria-label="Download ZeroKey Android app"
+      >
+        <div className="qr-heading">
+          <span className="qr-status-dot" />
+          ANDROID APP
+        </div>
+
+        <div className="qr-image-container">
+          <QRCodeSVG
+            value="https://github.com/Kushagra-369/ZeroKey/releases/latest/download/ZeroKey.apk"
+            size={116}
+            level="H"
+            bgColor="#ffffff"
+            fgColor="#101713"
+            includeMargin
+          />
+        </div>
+
+        <div className="qr-download-label">
+          SCAN TO DOWNLOAD
+        </div>
+
+        <div className="qr-version-label">
+          ZERO KEY · v1.0.0
+        </div>
+      </motion.a>
     </main>
   );
 }
