@@ -1,5 +1,6 @@
 
 import { db } from "../database/connection";
+import { getLayer4Method, isTotpLayer4 } from "../utils/layer4-config";
 import {
   createHash,
   createPublicKey,
@@ -220,6 +221,9 @@ export class ApprovalModel {
 
     const challenge = randomBytes(32).toString("base64url");
     const challengeHash = sha256(challenge);
+    const layer4Table = isTotpLayer4()
+      ? "totp_login_verifications"
+      : "voice_login_challenges";
 
     const query = `
       UPDATE device_approvals a
@@ -254,7 +258,7 @@ export class ApprovalModel {
         AND c.expires_at > NOW()
         AND EXISTS (
           SELECT 1
-          FROM voice_login_challenges v
+          FROM ${layer4Table} v
           WHERE v.approval_id = a.id
             AND v.user_id = c.user_id
             AND v.device_id = c.device_id
@@ -311,6 +315,12 @@ export class ApprovalModel {
       return null;
     }
 
+    const layer4Method = getLayer4Method();
+    const layer4Table =
+      layer4Method === "totp"
+        ? "totp_login_verifications"
+        : "voice_login_challenges";
+
     const client = await db.connect();
 
     try {
@@ -349,7 +359,7 @@ export class ApprovalModel {
           AND a.final_challenge_expires_at > NOW()
           AND EXISTS (
             SELECT 1
-            FROM voice_login_challenges v
+            FROM ${layer4Table} v
             WHERE v.approval_id = a.id
               AND v.user_id = c.user_id
               AND v.device_id = c.device_id
@@ -517,7 +527,11 @@ export class ApprovalModel {
         [
           row.user_id,
           row.requesting_device_id,
-          JSON.stringify({ approval_id: approvalId, layers_verified: [1, 2, 3, 4, 5] }),
+          JSON.stringify({
+            approval_id: approvalId,
+            layer4_method: layer4Method,
+            layers_verified: [1, 2, 3, 4, 5],
+          }),
         ]
       );
 

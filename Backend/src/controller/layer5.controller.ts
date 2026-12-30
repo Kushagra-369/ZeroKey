@@ -9,6 +9,7 @@ import {
 import { encryptJson, decryptJson } from "../utils/aead-crypto";
 import { isValidUUID } from "../utils/crypto-helpers";
 import { db } from "../database/connection";
+import { isTotpLayer4 } from "../utils/layer4-config";
 const EXPERIMENTAL_DISCLAIMER =
   "EXPERIMENTAL RGB-WEBCAM / BEHAVIORAL SIGNAL ONLY. Not true NIR palm-vein or dedicated iris biometrics. Subject to false acceptance, false rejection, replay, spoofing, lighting, and pose limitations.";
 
@@ -191,19 +192,35 @@ export class Layer5Controller {
         return res.status(403).json({ success: false, message: "Login flow token does not match this approval." });
       }
 
-      // Ensure Layer 4 voice already passed for this approval
-      const voiceCheck = await db.query(
-        `SELECT id FROM voice_login_challenges
-         WHERE approval_id = $1 AND user_id = $2 AND device_id = $3
-           AND status = 'verified' AND verified_at IS NOT NULL
-         LIMIT 1`,
-        [approvalId, flow.userId, flow.deviceId]
-      );
-      if (voiceCheck.rows.length === 0) {
-        return res.status(409).json({
-          success: false,
-          message: "Complete Layer 4 voice verification before Layer 5.",
-        });
+      // Ensure Layer 4 (TOTP or legacy voice per LAYER4_METHOD) already passed for this approval
+      if (isTotpLayer4()) {
+        const totpCheck = await db.query(
+          `SELECT id FROM totp_login_verifications
+           WHERE approval_id = $1 AND user_id = $2 AND device_id = $3
+             AND status = 'verified' AND verified_at IS NOT NULL
+           LIMIT 1`,
+          [approvalId, flow.userId, flow.deviceId]
+        );
+        if (totpCheck.rows.length === 0) {
+          return res.status(409).json({
+            success: false,
+            message: "Complete Layer 4 TOTP verification before Layer 5.",
+          });
+        }
+      } else {
+        const voiceCheck = await db.query(
+          `SELECT id FROM voice_login_challenges
+           WHERE approval_id = $1 AND user_id = $2 AND device_id = $3
+             AND status = 'verified' AND verified_at IS NOT NULL
+           LIMIT 1`,
+          [approvalId, flow.userId, flow.deviceId]
+        );
+        if (voiceCheck.rows.length === 0) {
+          return res.status(409).json({
+            success: false,
+            message: "Complete Layer 4 voice verification before Layer 5.",
+          });
+        }
       }
 
       const cred = await Layer5Model.getCredential(flow.userId, componentParam);

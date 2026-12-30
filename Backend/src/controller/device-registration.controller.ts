@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { db } from "../database/connection";
 import { verify, createPublicKey } from "crypto";
 import { EnrollmentTokenModel } from "../utils/enrollment-token";
+import { getLayer4Method } from "../utils/layer4-config";
 
 function isValidText(value: unknown, min: number, max: number): value is string {
   return (
@@ -172,6 +173,7 @@ export class DeviceRegistrationController {
           device_id: device.id,
           device_name: device.device_name,
           device_status: device.device_status,
+          layer4_method: getLayer4Method(),
           enrollment_token: flowToken
             ? { token: flowToken.token, expires_at: flowToken.expires_at }
             : null,

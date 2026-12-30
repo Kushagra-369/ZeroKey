@@ -14,6 +14,11 @@ dotenv.config();
 const app = express();
 const PORT = Number(process.env.PORT) || 5000;
 
+if (process.env.NODE_ENV === "production") {
+  // Trust Render's reverse proxy so express-rate-limit tracks real client IPs.
+  app.set("trust proxy", 1);
+}
+
 db.on("error", (error) => {
   console.error("[DATABASE] Unexpected idle client error:", error.message);
 });
@@ -30,7 +35,7 @@ const defaultOrigins = [
 
 const configuredOrigins = (process.env.CLIENT_URL || "")
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
 const allowedOrigins = Array.from(new Set([...defaultOrigins, ...configuredOrigins]));
@@ -66,7 +71,8 @@ const apiLimiter = rateLimit({
   legacyHeaders: false,
   skip: (req) =>
     req.method === "GET" &&
-    /^\/auth\/(phone-pairing|approvals)\/[^/]+\/status$/.test(req.path),
+    (/^\/auth\/(phone-pairing|approvals)\/[^/]+\/status$/.test(req.path) ||
+      /^\/auth\/totp\/enroll\/[^/]+\/status$/.test(req.path)),
   message: {
     success: false,
     message: "Too many requests. Please try again later.",
@@ -84,9 +90,34 @@ const resolveLimiter = rateLimit({
   },
 });
 
+const totpVerifyLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 15,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many authenticator verification attempts. Please wait before trying again.",
+  },
+});
+
+const totpConfirmLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  standardHeaders: "draft-8",
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many authenticator confirmation attempts. Please wait before trying again.",
+  },
+});
+
 app.use("/api/auth/phone-pairing/resolve", resolveLimiter);
 app.use("/api/auth/phone-pairing/:pairingId/status", pollLimiter);
 app.use("/api/auth/approvals/:id/status", pollLimiter);
+app.use("/api/auth/totp/enroll/:enrollmentId/status", pollLimiter);
+app.use("/api/auth/totp/enroll/confirm", totpConfirmLimiter);
+app.use("/api/auth/totp/login/verify/:approvalId", totpVerifyLimiter);
 app.use("/api", apiLimiter);
 
 // Health check

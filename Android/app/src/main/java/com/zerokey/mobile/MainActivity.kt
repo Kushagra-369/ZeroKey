@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -36,14 +37,20 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.delay
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLException
 
 private val Background = Color(0xFF070B09)
 private val Emerald = Color(0xFF00E59B)
@@ -96,6 +103,7 @@ fun ZeroKeyApp(activity: FragmentActivity) {
     var approvalPayload by remember {
         mutableStateOf<LoginApprovalPayload?>(null)
     }
+    var totpPayload by remember { mutableStateOf<OtpAuthPayload?>(null) }
     var status by remember { mutableStateOf("Your phone is ready.") }
     var busy by remember { mutableStateOf(false) }
 
@@ -212,6 +220,26 @@ fun ZeroKeyApp(activity: FragmentActivity) {
                             Text("SCAN LAPTOP QR", fontWeight = FontWeight.Bold)
                         }
 
+                        Spacer(Modifier.height(10.dp))
+
+                        OutlinedButton(
+                            onClick = {
+                                status = "Your phone is ready."
+                                screen = "authenticator"
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (TotpStore.hasCredential(context)) {
+                                    "OPEN AUTHENTICATOR"
+                                } else {
+                                    "AUTHENTICATOR"
+                                },
+                                color = Emerald,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
                         Spacer(Modifier.height(16.dp))
 
                         Text(
@@ -238,12 +266,26 @@ fun ZeroKeyApp(activity: FragmentActivity) {
                             scanLocked = scanLocked,
                             onDiag = { diagInfo = it },
                             onScanned = { raw ->
+                                val isOtpAuth = raw.startsWith("otpauth://", ignoreCase = true)
+                                val safeScheme = raw.substringBefore("://", "raw").take(16)
                                 android.util.Log.d(
                                     "ZeroKey-QR",
-                                    "[Stage 5] onScanned invoked: len=${raw.length}, prefix=${raw.take(32)}"
+                                    "[Stage 5] onScanned invoked: len=${raw.length}, scheme=$safeScheme"
                                 )
                                 try {
-                                    if (raw.startsWith("zerokey://p?")) {
+                                    if (isOtpAuth) {
+                                        val parsed = TotpEngine.parseOtpAuthUri(raw)
+                                        if (!parsed.hasZeroKeyConfirmParams) {
+                                            parsed.zeroSecret()
+                                            error("Missing ZeroKey enrollment confirmation parameters.")
+                                        }
+                                        totpPayload?.zeroSecret()
+                                        totpPayload = parsed
+                                        payload = null
+                                        approvalPayload = null
+                                        status = "Verify the 6-digit code to activate authenticator."
+                                        screen = "totp_enroll"
+                                    } else if (raw.startsWith("zerokey://p?")) {
                                         val (apiUrl, token) = parseCompactPairingUri(raw)
                                         android.util.Log.d(
                                             "ZeroKey-QR",
@@ -302,8 +344,12 @@ fun ZeroKeyApp(activity: FragmentActivity) {
                                         }
                                     }
                                 } catch (e: Exception) {
-                                    android.util.Log.e("ZeroKey-QR", "[Stage 6] QR rejected: ${e.message}", e)
-                                    status = "Non-ZeroKey / Invalid QR (${raw.take(40)}): ${e.message}"
+                                    android.util.Log.e("ZeroKey-QR", "[Stage 6] QR rejected (scheme=$safeScheme): ${e.message}")
+                                    status = if (isOtpAuth) {
+                                        "Invalid TOTP QR: ${e.message}"
+                                    } else {
+                                        "Invalid ZeroKey QR ($safeScheme): ${e.message}"
+                                    }
                                     scanLocked.set(false)
                                 }
                             }
@@ -450,6 +496,10 @@ fun ZeroKeyApp(activity: FragmentActivity) {
                                                             deviceName,
                                                             publicKey,
                                                             signatureEncoded
+                                                        )
+                                                        TotpStore.saveLastPairedUserId(
+                                                            activity,
+                                                            current.userId
                                                         )
 
                                                         activity.runOnUiThread {
@@ -639,6 +689,248 @@ fun ZeroKeyApp(activity: FragmentActivity) {
 }
                     }
 
+                    "totp_enroll" -> {
+                        val pending = totpPayload
+                        if (pending == null || !pending.hasZeroKeyConfirmParams) {
+                            screen = "home"
+                        } else {
+                            val resolvedUserId = pending.zkUserId
+                                ?: remember { TotpStore.getLastPairedUserId(context) }
+
+                            var liveCode by remember(pending) { mutableStateOf("------") }
+                            var remaining by remember(pending) { mutableIntStateOf(30) }
+
+                            LaunchedEffect(pending) {
+                                while (true) {
+                                    val now = System.currentTimeMillis()
+                                    liveCode = TotpEngine.generateCode(
+                                        secret = pending.secretBytes,
+                                        timestampMs = now,
+                                        periodSeconds = pending.periodSeconds,
+                                        digits = pending.digits
+                                    )
+                                    remaining = TotpEngine.secondsRemaining(
+                                        now,
+                                        pending.periodSeconds
+                                    )
+                                    delay(250L)
+                                }
+                            }
+
+                            Text(
+                                "ACTIVATE AUTHENTICATOR",
+                                color = Emerald,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                letterSpacing = 1.5.sp
+                            )
+
+                            Spacer(Modifier.height(18.dp))
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = SurfaceDark),
+                                shape = RoundedCornerShape(20.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        "● PENDING ACTIVATION",
+                                        color = Color(0xFFF5D076),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 1.5.sp
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(pending.issuer.uppercase(), color = Emerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(pending.accountLabel, color = Color.White, fontSize = 15.sp)
+
+                                    Spacer(Modifier.height(18.dp))
+
+                                    val enrollUrgent = remaining <= 5
+                                    val enrollAccent = if (enrollUrgent) Color(0xFFFF6B6B) else Emerald
+                                    val enrollProgress = (remaining.toFloat() / pending.periodSeconds.toFloat()).coerceIn(0f, 1f)
+
+                                    Text(
+                                        TotpEngine.formatCode(liveCode),
+                                        color = enrollAccent,
+                                        fontSize = 38.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        letterSpacing = 4.sp
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    LinearProgressIndicator(
+                                        progress = { enrollProgress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp),
+                                        color = enrollAccent,
+                                        trackColor = Color(0xFF1D2D24)
+                                    )
+                                    Spacer(Modifier.height(8.dp))
+                                    Text("Expires in ${remaining}s · Confirm to activate", color = Muted, fontSize = 12.sp)
+
+                                    Spacer(Modifier.height(14.dp))
+
+                                    Text("Backend: ${pending.zkApiUrl}", color = Muted, fontSize = 11.sp)
+                                }
+                            }
+
+                            Spacer(Modifier.height(16.dp))
+
+                            if (resolvedUserId == null) {
+                                Text(
+                                    "Missing account ID (zk_uid) in QR and no paired user ID cached on this phone.",
+                                    color = Color(0xFFFF6B6B),
+                                    fontSize = 12.sp
+                                )
+                                Spacer(Modifier.height(12.dp))
+                            }
+
+                            Button(
+                                enabled = !busy && resolvedUserId != null,
+                                onClick = {
+                                    val userId = resolvedUserId ?: return@Button
+                                    val enrollmentId = pending.zkEnrollmentId ?: return@Button
+                                    val apiUrl = pending.zkApiUrl ?: return@Button
+                                    val token = pending.zkSetupToken ?: return@Button
+
+                                    busy = true
+                                    status = "Waiting for biometric confirmation..."
+
+                                    try {
+                                        val codeToConfirm = TotpEngine.generateCode(
+                                            secret = pending.secretBytes,
+                                            periodSeconds = pending.periodSeconds,
+                                            digits = pending.digits
+                                        )
+                                        val publicKey = Base64.encodeToString(
+                                            DeviceKeyManager.getPublicKey(),
+                                            Base64.URL_SAFE or
+                                                Base64.NO_WRAP or
+                                                Base64.NO_PADDING
+                                        )
+                                        val message = JSONArray().apply {
+                                            put("ZEROKey-TOTP-ENROLL-CONFIRM-v1")
+                                            put(enrollmentId)
+                                            put(userId)
+                                            put(token)
+                                            put(codeToConfirm)
+                                        }.toString().toByteArray(Charsets.UTF_8)
+
+                                        BiometricSigner(activity).sign(message) { result ->
+                                            result.fold(
+                                                onSuccess = { sig ->
+                                                    val sigEncoded = Base64.encodeToString(
+                                                        sig,
+                                                        Base64.URL_SAFE or
+                                                            Base64.NO_WRAP or
+                                                            Base64.NO_PADDING
+                                                    )
+                                                    Thread {
+                                                        try {
+                                                            submitTotpEnrollmentConfirm(
+                                                                apiUrl = apiUrl,
+                                                                enrollmentId = enrollmentId,
+                                                                token = token,
+                                                                code = codeToConfirm,
+                                                                phonePublicKey = publicKey,
+                                                                signature = sigEncoded
+                                                            )
+
+                                                            val meta = StoredTotpMetadata(
+                                                                issuer = pending.issuer,
+                                                                accountLabel = pending.accountLabel,
+                                                                algorithm = pending.algorithm,
+                                                                digits = pending.digits,
+                                                                periodSeconds = pending.periodSeconds,
+                                                                enrolledAtMs = System.currentTimeMillis()
+                                                            )
+                                                            TotpStore.saveCredential(
+                                                                activity,
+                                                                meta,
+                                                                pending.secretBytes
+                                                            )
+
+                                                            activity.runOnUiThread {
+                                                                pending.zeroSecret()
+                                                                totpPayload = null
+                                                                busy = false
+                                                                status = "Authenticator activated."
+                                                                screen = "authenticator"
+                                                            }
+                                                        } catch (e: Exception) {
+                                                            activity.runOnUiThread {
+                                                                busy = false
+                                                                status = "Activation failed: ${e.message}"
+                                                            }
+                                                        }
+                                                    }.start()
+                                                },
+                                                onFailure = { error ->
+                                                    busy = false
+                                                    status = "Biometric verification failed: ${error.message}"
+                                                }
+                                            )
+                                        }
+                                    } catch (e: Exception) {
+                                        busy = false
+                                        status = "Activation error: ${e.message}"
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Emerald,
+                                    contentColor = Background
+                                )
+                            ) {
+                                Text("CONFIRM & ACTIVATE", fontWeight = FontWeight.Bold)
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    totpPayload?.zeroSecret()
+                                    totpPayload = null
+                                    status = "Enrollment cancelled."
+                                    screen = "scanner"
+                                }
+                            ) {
+                                Text("CANCEL / RESCAN", color = Emerald)
+                            }
+
+                            Spacer(Modifier.height(8.dp))
+                            Text(status, color = Muted, fontSize = 12.sp)
+                        }
+                    }
+
+                    "authenticator" -> {
+                        AuthenticatorScreen(
+                            onScanEnrollmentQr = {
+                                if (
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    screen = "scanner"
+                                } else {
+                                    cameraPermission.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            onBack = {
+                                status = "Your phone is ready."
+                                screen = "home"
+                            }
+                        )
+                    }
+
                     "approved" -> {
     Text(
         "LOGIN APPROVED",
@@ -721,44 +1013,81 @@ fun ZeroKeyApp(activity: FragmentActivity) {
     }
 }
 
-private fun validateBackendApiUrl(rawUrl: String): String {
+internal fun validateBackendApiUrl(rawUrl: String): String {
     val apiUrl = rawUrl.trim().trimEnd('/')
     val uri = Uri.parse(apiUrl)
 
-    require(uri.scheme == "http" || uri.scheme == "https") {
-        "Invalid backend protocol"
+    require(uri.scheme.equals("https", ignoreCase = true)) {
+        "Backend URL must use HTTPS."
     }
 
-    require(!uri.host.isNullOrBlank()) {
-        "Backend host missing"
+    val host = uri.host?.trim()?.lowercase().orEmpty()
+    require(host.isNotEmpty()) {
+        "Backend host missing."
     }
 
     require(uri.userInfo == null && uri.query == null && uri.fragment == null) {
-        "Invalid backend URL"
+        "Invalid backend URL."
     }
 
-    // HTTP is accepted only for private IPv4 LAN addresses (rejects localhost / 127.0.0.1).
-    if (uri.scheme == "http") {
-        val host = uri.host ?: error("Missing host")
-        val parts = host.split(".")
-        require(parts.size == 4 && parts.all {
-            it.toIntOrNull() in 0..255
-        }) {
-            "HTTP pairing requires a private LAN IPv4 address"
-        }
+    // Reject localhost, loopback, and private LAN IPv4 addresses.
+    val cleanHost = host.removeSurrounding("[", "]")
+    require(
+        cleanHost != "localhost" &&
+            !cleanHost.endsWith(".localhost") &&
+            cleanHost != "::1" &&
+            cleanHost != "0.0.0.0"
+    ) {
+        "Localhost backend URLs are not permitted."
+    }
 
+    val parts = cleanHost.split(".")
+    if (parts.size == 4 && parts.all { it.toIntOrNull() in 0..255 }) {
         val ip = parts.map { it.toInt() }
-        val privateAddress =
-            ip[0] == 10 ||
-            (ip[0] == 172 && ip[1] in 16..31) ||
-            (ip[0] == 192 && ip[1] == 168)
-
-        require(privateAddress) {
-            "HTTP backend must use a private LAN IP"
+        val isLoopbackOrPrivate =
+            ip[0] == 127 ||
+                ip[0] == 0 ||
+                ip[0] == 10 ||
+                (ip[0] == 172 && ip[1] in 16..31) ||
+                (ip[0] == 192 && ip[1] == 168) ||
+                (ip[0] == 169 && ip[1] == 254)
+        require(!isLoopbackOrPrivate) {
+            "Private LAN or loopback IP addresses are not permitted."
         }
     }
 
     return apiUrl
+}
+
+private fun parseJsonResponse(text: String, statusCode: Int): JSONObject {
+    if (text.isBlank()) {
+        throw IllegalStateException("Backend returned an empty response (HTTP $statusCode).")
+    }
+    return try {
+        JSONObject(text)
+    } catch (_: JSONException) {
+        throw IllegalStateException(
+            if (statusCode in 502..504) {
+                "Backend is waking up or unavailable (HTTP $statusCode). Please retry in a few seconds."
+            } else {
+                "Unexpected server response (HTTP $statusCode)."
+            }
+        )
+    }
+}
+
+private fun formatNetworkError(e: Exception): String {
+    return when (e) {
+        is SocketTimeoutException ->
+            "Connection timed out. If the server is waking up, please try again."
+        is UnknownHostException ->
+            "Cannot reach server. Check your internet connection."
+        is SSLException ->
+            "Secure HTTPS connection failed."
+        is IOException ->
+            "Network error. Check your internet connection and retry."
+        else -> e.message ?: "Unexpected network error."
+    }
 }
 
 private fun validatePairingToken(token: String) {
@@ -800,13 +1129,14 @@ private fun resolveCompactPairing(
             val endpoint = URL("$apiUrl/auth/phone-pairing/resolve?token=${Uri.encode(token)}")
             connection = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = 20000
+                readTimeout = 30000
+                setRequestProperty("Accept", "application/json")
             }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            val json = JSONObject(text)
+            val json = parseJsonResponse(text, code)
             if (code !in 200..299 || !json.optBoolean("success", false)) {
                 onError(json.optString("message", "Could not resolve pairing (HTTP $code)"))
                 return@execute
@@ -829,7 +1159,7 @@ private fun resolveCompactPairing(
                 )
             )
         } catch (e: Exception) {
-            onError(e.message ?: "Network error while resolving pairing")
+            onError(formatNetworkError(e))
         } finally {
             connection?.disconnect()
         }
@@ -879,41 +1209,7 @@ private fun parseLoginApprovalPayload(raw: String): LoginApprovalPayload {
         "Unsupported QR version"
     }
 
-    val apiUrl = json.getString("api_url").trimEnd('/')
-    val uri = Uri.parse(apiUrl)
-
-    require(uri.scheme == "http" || uri.scheme == "https") {
-        "Invalid backend protocol"
-    }
-
-    require(!uri.host.isNullOrBlank()) {
-        "Backend host missing"
-    }
-
-    require(uri.userInfo == null && uri.query == null && uri.fragment == null) {
-        "Invalid backend URL"
-    }
-
-    if (uri.scheme == "http") {
-        val parts = (uri.host ?: "").split(".")
-
-        require(parts.size == 4 && parts.all {
-            it.toIntOrNull() in 0..255
-        }) {
-            "HTTP requires a private LAN IPv4 address"
-        }
-
-        val ip = parts.map { it.toInt() }
-
-        val privateAddress =
-            ip[0] == 10 ||
-            (ip[0] == 172 && ip[1] in 16..31) ||
-            (ip[0] == 192 && ip[1] == 168)
-
-        require(privateAddress) {
-            "HTTP backend must use a private LAN IP"
-        }
-    }
+    val apiUrl = validateBackendApiUrl(json.getString("api_url"))
 
     val approvalId = json.getString("approval_id")
     val challengeId = json.getString("challenge_id")
@@ -946,8 +1242,8 @@ private fun submitLoginApproval(
 
     try {
         connection.requestMethod = "POST"
-        connection.connectTimeout = 15000
-        connection.readTimeout = 15000
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
         connection.doOutput = true
         connection.setRequestProperty(
             "Content-Type",
@@ -981,7 +1277,7 @@ private fun submitLoginApproval(
             ?.use { it.readText() }
             .orEmpty()
 
-        val response = JSONObject(responseText)
+        val response = parseJsonResponse(responseText, responseCode)
 
         require(responseCode in 200..299) {
             response.optString(
@@ -999,6 +1295,63 @@ require(
 ) {
     "Server did not confirm approval."
 }
+    } catch (e: IOException) {
+        throw IllegalStateException(formatNetworkError(e))
+    } finally {
+        connection.disconnect()
+    }
+}
+
+private fun submitTotpEnrollmentConfirm(
+    apiUrl: String,
+    enrollmentId: String,
+    token: String,
+    code: String,
+    phonePublicKey: String,
+    signature: String
+) {
+    val endpoint = "$apiUrl/auth/totp/enroll/confirm"
+    val connection = URL(endpoint).openConnection() as HttpURLConnection
+
+    try {
+        connection.requestMethod = "POST"
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.setRequestProperty("Accept", "application/json")
+
+        val body = JSONObject().apply {
+            put("enrollment_id", enrollmentId)
+            put("token", token)
+            put("code", code)
+            put("phone_public_key", phonePublicKey)
+            put("signature", signature)
+        }.toString()
+
+        connection.outputStream.use {
+            it.write(body.toByteArray(Charsets.UTF_8))
+        }
+
+        val responseCode = connection.responseCode
+        val responseStream =
+            if (responseCode in 200..299) connection.inputStream
+            else connection.errorStream
+
+        val responseText = responseStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val json = parseJsonResponse(responseText, responseCode)
+
+        if (responseCode !in 200..299 || !json.optBoolean("success", false)) {
+            throw IllegalStateException(
+                json.optString("message", "Server rejected TOTP confirmation (HTTP $responseCode)")
+            )
+        }
+
+        if (json.optJSONObject("data")?.optBoolean("confirmed", false) != true) {
+            throw IllegalStateException("Server did not confirm authenticator activation.")
+        }
+    } catch (e: IOException) {
+        throw IllegalStateException(formatNetworkError(e))
     } finally {
         connection.disconnect()
     }
@@ -1017,8 +1370,8 @@ private fun submitPairing(
 
     try {
         connection.requestMethod = "POST"
-        connection.connectTimeout = 10000
-        connection.readTimeout = 10000
+        connection.connectTimeout = 20000
+        connection.readTimeout = 30000
         connection.doOutput = true
         connection.setRequestProperty(
             "Content-Type",
@@ -1052,13 +1405,15 @@ private fun submitPairing(
             it.readText()
         } ?: ""
 
-        val json = JSONObject(response)
+        val json = parseJsonResponse(response, responseCode)
 
         if (responseCode !in 200..299 || !json.optBoolean("success")) {
             throw IllegalStateException(
                 json.optString("message", "Backend rejected pairing (HTTP $responseCode)")
             )
         }
+    } catch (e: IOException) {
+        throw IllegalStateException(formatNetworkError(e))
     } finally {
         connection.disconnect()
     }

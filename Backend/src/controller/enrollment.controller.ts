@@ -8,6 +8,7 @@ import {
 import { EnrollmentTokenModel } from "../utils/enrollment-token";
 import { SessionModel } from "../models/session.model";
 import { AuthEventModel } from "../models/auth-event.model";
+import { getLayer4Method, isTotpLayer4 } from "../utils/layer4-config";
 
 export const LAYER5_COMPONENTS = [
   "left_palm",
@@ -90,15 +91,28 @@ export class EnrollmentController {
       );
       const phoneCount = phonesRes.rows[0]?.cnt ?? 0;
 
-      // Layer 4: active voice credential
-      const voiceRes = await db.query<{ status: string; model_version: string }>(
-        `SELECT status, model_version
-         FROM voice_credentials
-         WHERE user_id = $1 AND status = 'active'
-         LIMIT 1`,
-        [user_id]
-      );
-      const voiceEnrolled = voiceRes.rows.length > 0;
+      // Layer 4: feature-flagged between TOTP credential and legacy voice credential
+      const layer4Method = getLayer4Method();
+      let layer4Enrolled = false;
+      if (layer4Method === "totp") {
+        const totpRes = await db.query<{ status: string }>(
+          `SELECT status
+           FROM totp_credentials
+           WHERE user_id = $1 AND status = 'active'
+           LIMIT 1`,
+          [user_id]
+        );
+        layer4Enrolled = totpRes.rows.length > 0;
+      } else {
+        const voiceRes = await db.query<{ status: string; model_version: string }>(
+          `SELECT status, model_version
+           FROM voice_credentials
+           WHERE user_id = $1 AND status = 'active'
+           LIMIT 1`,
+          [user_id]
+        );
+        layer4Enrolled = voiceRes.rows.length > 0;
+      }
 
       // Layer 5: all 5 separately enrolled components
       const l5Res = await db.query<{ component: string; is_experimental: boolean }>(
@@ -117,7 +131,7 @@ export class EnrollmentController {
       const nextServerLayer =
         phoneCount === 0
           ? "layer3"
-          : !voiceEnrolled
+          : !layer4Enrolled
             ? "layer4"
             : !layer5Complete
               ? "layer5"
@@ -148,7 +162,8 @@ export class EnrollmentController {
             layer2: "browser_local", // Stored in client IndexedDB; verified client-side
             layer3: phoneCount > 0,
             layer3_phone_count: phoneCount,
-            layer4: voiceEnrolled,
+            layer4: layer4Enrolled,
+            layer4_method: layer4Method,
             layer5: layer5Complete,
             layer5_components: layer5Components,
           },
@@ -197,15 +212,28 @@ export class EnrollmentController {
         });
       }
 
-      const voiceRes = await db.query(
-        `SELECT user_id FROM voice_credentials WHERE user_id = $1 AND status = 'active' LIMIT 1`,
-        [userId]
-      );
-      if (voiceRes.rows.length === 0) {
-        return res.status(409).json({
-          success: false,
-          message: "Layer 4 voice enrollment is not complete.",
-        });
+      if (isTotpLayer4()) {
+        const totpRes = await db.query(
+          `SELECT user_id FROM totp_credentials WHERE user_id = $1 AND status = 'active' LIMIT 1`,
+          [userId]
+        );
+        if (totpRes.rows.length === 0) {
+          return res.status(409).json({
+            success: false,
+            message: "Layer 4 TOTP authenticator enrollment is not complete.",
+          });
+        }
+      } else {
+        const voiceRes = await db.query(
+          `SELECT user_id FROM voice_credentials WHERE user_id = $1 AND status = 'active' LIMIT 1`,
+          [userId]
+        );
+        if (voiceRes.rows.length === 0) {
+          return res.status(409).json({
+            success: false,
+            message: "Layer 4 voice enrollment is not complete.",
+          });
+        }
       }
 
       const l5Res = await db.query<{ cnt: number }>(
@@ -447,6 +475,7 @@ export class EnrollmentController {
           challenge_id: row.challenge_id,
           flow_token: issued.token,
           expires_at: issued.expires_at,
+          layer4_method: getLayer4Method(),
         },
       });
     } catch (error) {

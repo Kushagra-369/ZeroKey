@@ -3,6 +3,7 @@ import { FinalLoginController } from "../controller/final-login.controller";
 import { WebAuthnController } from "../controller/webauthn.controller";
 import { PhonePairingCompletionController } from "../controller/phone-pairing-completion.controller";
 import { VoiceController } from "../controller/voice.controller";
+import { TotpController } from "../controller/totp.controller";
 import { Layer5Controller } from "../controller/layer5.controller";
 import { EnrollmentController } from "../controller/enrollment.controller";
 import { DeviceController } from "../controller/device.controller";
@@ -66,6 +67,32 @@ router.post(
   requireFlowToken(["login_flow"]),
   VoiceController.verificationUpload,
   VoiceController.verifyLogin
+);
+
+// Layer 4 (TOTP replacement) — Internal RFC 6238 Authenticator (gated by LAYER4_METHOD=totp)
+router.post(
+  "/totp/enroll/initiate",
+  requireAuthOrFlowToken(["enrollment_flow"]),
+  TotpController.initiateEnrollment
+);
+router.get(
+  "/totp/enroll/:enrollmentId/status",
+  requireAuthOrFlowToken(["enrollment_flow"]),
+  TotpController.getEnrollmentStatus
+);
+router.post(
+  "/totp/enroll/confirm",
+  TotpController.confirmEnrollment
+);
+router.get(
+  "/totp/login/status/:approvalId",
+  requireFlowToken(["login_flow"]),
+  TotpController.getLoginStatus
+);
+router.post(
+  "/totp/login/verify/:approvalId",
+  requireFlowToken(["login_flow"]),
+  TotpController.verifyLogin
 );
 
 // Layer 5 — Five separately enrolled & verified experimental RGB/behavioral components

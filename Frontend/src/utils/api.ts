@@ -1,4 +1,51 @@
-export const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+const rawApiUrl = (import.meta.env.VITE_API_URL || "").trim().replace(/\/+$/, "");
+
+// Never fall back to localhost in production builds.
+export const API_BASE = rawApiUrl || (import.meta.env.DEV ? "http://localhost:5000/api" : "");
+
+export function isValidQrApiUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (
+      !host ||
+      host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host === "::1" ||
+      host === "0.0.0.0"
+    ) {
+      return false;
+    }
+    const parts = host.split(".").map(Number);
+    const isIpv4 =
+      parts.length === 4 &&
+      parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255);
+    const isLoopbackOrPrivate =
+      isIpv4 &&
+      (parts[0] === 127 ||
+        parts[0] === 0 ||
+        parts[0] === 10 ||
+        (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+        (parts[0] === 192 && parts[1] === 168) ||
+        (parts[0] === 169 && parts[1] === 254));
+
+    if (parsed.protocol === "https:") {
+      return !isLoopbackOrPrivate;
+    }
+    if (import.meta.env.PROD || parsed.protocol !== "http:") {
+      return false;
+    }
+    return (
+      isIpv4 &&
+      (parts[0] === 10 ||
+        (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+        (parts[0] === 192 && parts[1] === 168))
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function base64url(data: ArrayBuffer): string {
   const bytes = new Uint8Array(data);
@@ -35,6 +82,10 @@ export async function apiRequest<T = any>(
   }
   if (options.flowToken) {
     headers["X-Flow-Token"] = options.flowToken;
+  }
+
+  if (!API_BASE) {
+    throw new Error("VITE_API_URL is not configured.");
   }
 
   const response = await fetch(`${API_BASE}${path}`, {

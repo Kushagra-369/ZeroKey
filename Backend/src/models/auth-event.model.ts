@@ -18,6 +18,8 @@ export type AuthEventType =
   | "device_revoked"
   | "device_approval"
   | "device_rejection"
+  | "totp_enrollment"
+  | "totp_verification"
   | "vault_created"
   | "vault_access"
   | "vault_update"

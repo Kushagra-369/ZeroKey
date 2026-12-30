@@ -1,6 +1,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
+import { API_BASE, isValidQrApiUrl } from "../../utils/api";
 import type { Identity } from "../Layer1/Layer1";
 
 type Layer3Props = {
@@ -13,7 +14,11 @@ type Layer3Props = {
     }[];
     onSign: (message: string) => Promise<string>;
     onSignupComplete: () => void;
-    onLoginApproved?: (approvalId: string, flowToken: string) => void;
+    onLoginApproved?: (
+        approvalId: string,
+        flowToken: string,
+        layer4Method?: "voice" | "totp"
+    ) => void;
     onLoginComplete: (session: {
         token: string;
         session_id: string;
@@ -21,33 +26,13 @@ type Layer3Props = {
     }) => void;
 };
 
-const API_BASE = (
-    import.meta.env.VITE_API_URL || "http://localhost:5000/api"
-).replace(/\/$/, "");
-
-function isPhysicalLanOrHttpsUrl(rawUrl: string): boolean {
-    try {
-        const parsed = new URL(rawUrl);
-        if (parsed.protocol === "https:") return true;
-        if (parsed.protocol !== "http:") return false;
-        const parts = parsed.hostname.split(".").map(Number);
-        if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-            return false;
-        }
-        return (
-            parts[0] === 10 ||
-            (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
-            (parts[0] === 192 && parts[1] === 168)
-        );
-    } catch {
-        return false;
-    }
-}
-
 async function apiRequest<T>(
     endpoint: string,
     body: unknown
 ): Promise<T> {
+    if (!API_BASE) {
+        throw new Error("VITE_API_URL is not configured.");
+    }
     const response = await fetch(`${API_BASE}${endpoint}`, {
         method: "POST",
         headers: {
@@ -195,6 +180,12 @@ export default function Layer3({
         setQrPayload("");
 
         try {
+            if (!isValidQrApiUrl(API_BASE)) {
+                throw new Error(
+                    "Phone pairing QR requires VITE_API_URL to be a valid public HTTPS backend URL."
+                );
+            }
+
             // 1. Initiate pairing request.
             const pairing = await apiRequest<PairingResponse>(
                 "/auth/phone-pairing/initiate",
@@ -295,6 +286,12 @@ export default function Layer3({
         approvalAbortRef.current = controller;
 
         try {
+            if (!isValidQrApiUrl(API_BASE)) {
+                throw new Error(
+                    "Login approval QR requires VITE_API_URL to be a valid public HTTPS backend URL."
+                );
+            }
+
             if (!challengeId || !approvalRequests?.length) {
                 throw new Error("No trusted phone is available for approval.");
             }
@@ -383,6 +380,7 @@ export default function Layer3({
                     challenge_id: string;
                     flow_token: string;
                     expires_at: string;
+                    layer4_method?: "voice" | "totp";
                 }>(`/auth/login/flow-token/${approvalId}`, {
                     user_id: identity.user_id,
                     device_id: identity.device_id,
@@ -391,8 +389,12 @@ export default function Layer3({
                     signature: flowSignature,
                 });
                 if (controller.signal.aborted) return;
-                setStatus("Phone approved. Moving to Layer 4 Voice Verification...");
-                onLoginApproved(approvalId, flowRes.flow_token);
+                setStatus(
+                    flowRes.layer4_method === "totp"
+                        ? "Phone approved. Moving to Layer 4 Authenticator..."
+                        : "Phone approved. Moving to Layer 4 Voice Verification..."
+                );
+                onLoginApproved(approvalId, flowRes.flow_token, flowRes.layer4_method);
                 return;
             }
 
@@ -594,7 +596,7 @@ export default function Layer3({
                                 Scan this QR using your trusted ZeroKey phone.
                             </p>
 
-                            {!isPhysicalLanOrHttpsUrl(API_BASE) && (
+                            {!isValidQrApiUrl(API_BASE) && (
                                 <p
                                     style={{
                                         color: "#F5D076",
@@ -607,7 +609,7 @@ export default function Layer3({
                                         background: "#1B1609",
                                     }}
                                 >
-                                    Physical phone pairing requires <code>VITE_API_URL</code> to be a private LAN IPv4 (e.g. <code>http://192.168.x.x:5000/api</code>) or HTTPS. Current: <code>{API_BASE}</code>
+                                    Remote phone pairing and approval require <code>VITE_API_URL</code> to be a public HTTPS backend URL. Current: <code>{API_BASE || "(unset)"}</code>
                                 </p>
                             )}
 
@@ -707,7 +709,7 @@ export default function Layer3({
                                 your ZeroKey Android application.
                             </p>
 
-                            {!isPhysicalLanOrHttpsUrl(API_BASE) && (
+                            {!isValidQrApiUrl(API_BASE) && (
                                 <p
                                     style={{
                                         color: "#F5D076",
@@ -720,7 +722,7 @@ export default function Layer3({
                                         background: "#1B1609",
                                     }}
                                 >
-                                    Physical phone pairing requires <code>VITE_API_URL</code> to be a private LAN IPv4 (e.g. <code>http://192.168.x.x:5000/api</code>) or HTTPS. Current: <code>{API_BASE}</code>
+                                    Remote phone pairing and approval require <code>VITE_API_URL</code> to be a public HTTPS backend URL. Current: <code>{API_BASE || "(unset)"}</code>
                                 </p>
                             )}
 

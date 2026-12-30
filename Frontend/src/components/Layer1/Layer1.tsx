@@ -4,10 +4,15 @@ import "./Layer1.css";
 import Layer2 from "../Layer2/Layer2";
 import Layer3 from "../Layer3/Layer3";
 import Layer4 from "../Layer4/Layer4";
+import Layer4Totp from "../Layer4/Layer4Totp";
 import Layer5, { type Layer5ComponentName } from "../Layer5/Layer5";
 import Vault from "../Vault/Vault";
-import { apiRequest as sharedApiRequest, base64url, randomNonce } from "../../utils/api";
-const API = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
+import {
+    API_BASE,
+    apiRequest as sharedApiRequest,
+    base64url,
+    randomNonce,
+} from "../../utils/api";
 
 export type Identity = {
     user_id: string;
@@ -108,7 +113,10 @@ function toPEM(data: ArrayBuffer): string {
 }
 
 async function apiRequest(path: string, body: unknown) {
-    const response = await fetch(`${API}${path}`, {
+    if (!API_BASE) {
+        throw new Error("VITE_API_URL is not configured.");
+    }
+    const response = await fetch(`${API_BASE}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -135,6 +143,9 @@ export default function Layer1() {
 
     const [stage, setStage] = useState<FlowStage>("layer1");
     const [flowMode, setFlowMode] = useState<"signup" | "login">("signup");
+    const [layer4Method, setLayer4Method] = useState<"voice" | "totp">(
+        import.meta.env.VITE_LAYER4_METHOD === "totp" ? "totp" : "voice"
+    );
     const [enrollmentToken, setEnrollmentToken] = useState<string | null>(null);
     const [loginFlowToken, setLoginFlowToken] = useState<string | null>(null);
     const [activeApprovalId, setActiveApprovalId] = useState<string | null>(null);
@@ -185,6 +196,7 @@ export default function Layer1() {
                 enrollment_completed: boolean;
                 enrollment_token: { token: string; expires_at: string } | null;
                 layers: {
+                    layer4_method?: "voice" | "totp";
                     layer5_components?: Partial<Record<Layer5ComponentName, boolean>>;
                 };
             };
@@ -199,6 +211,9 @@ export default function Layer1() {
         });
 
         const data = res.data;
+        if (data.layers.layer4_method === "totp" || data.layers.layer4_method === "voice") {
+            setLayer4Method(data.layers.layer4_method);
+        }
         setLayer5EnrolledMap(data.layers.layer5_components ?? {});
         if (data.enrollment_token?.token) {
             setEnrollmentToken(data.enrollment_token.token);
@@ -317,6 +332,9 @@ export default function Layer1() {
             localStorage.setItem("zerokey_identity", JSON.stringify(identity));
 
             setEnrollmentToken(result.data.enrollment_token?.token ?? null);
+            if (result.data.layer4_method === "totp" || result.data.layer4_method === "voice") {
+                setLayer4Method(result.data.layer4_method);
+            }
             setFlowMode("signup");
             setLayer3Context({
                 mode: "signup",
@@ -549,6 +567,16 @@ export default function Layer1() {
     }
 
     if (stage === "layer4" && layer3Context) {
+        if (layer4Method === "totp") {
+            return (
+                <Layer4Totp
+                    mode={flowMode}
+                    flowToken={flowMode === "signup" ? enrollmentToken : loginFlowToken}
+                    approvalId={activeApprovalId}
+                    onComplete={() => setStage("layer5")}
+                />
+            );
+        }
         return (
             <Layer4
                 mode={flowMode}
@@ -564,7 +592,10 @@ export default function Layer1() {
             <Layer3
                 {...layer3Context}
                 onSign={signWithDeviceKey}
-                onLoginApproved={(approvalId, flowToken) => {
+                onLoginApproved={(approvalId, flowToken, method) => {
+                    if (method === "totp" || method === "voice") {
+                        setLayer4Method(method);
+                    }
                     setActiveApprovalId(approvalId);
                     setLoginFlowToken(flowToken);
                     setStage("layer4");
