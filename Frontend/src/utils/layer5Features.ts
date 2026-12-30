@@ -99,8 +99,8 @@ export async function captureEyeRegionCrop(
   const ew = Math.max(12, maxX - minX);
   const eh = Math.max(8, maxY - minY);
 
-  const padX = ew * 0.45;
-  const padY = eh * 1.15;
+  const padX = ew * 0.8;
+  const padY = eh * 1.8;
   const sx = Math.max(0, minX - padX);
   const sy = Math.max(0, minY - padY);
   const sw = Math.min(video.videoWidth - sx, ew + padX * 2);
@@ -114,7 +114,7 @@ export async function captureEyeRegionCrop(
   ];
 
   // Export crisp high-res eye crop (192x104) for backend IrisCode & periocular Gabor encoding
-    console.log("[EYE CROP DEBUG]", {
+  console.log("[EYE CROP DEBUG]", {
     video: `${video.videoWidth}x${video.videoHeight}`,
     eye: `${ew.toFixed(1)}x${eh.toFixed(1)}`,
     crop: `${sw.toFixed(1)}x${sh.toFixed(1)}`,
@@ -235,9 +235,9 @@ export async function capturePalmRegionCrop(
     throw new Error("Palm is too close to the camera frame edge. Center your palm.");
   }
 
-  
 
-  
+
+
   const imageBase64 = cropCanvasToJpegBase64(
     video,
     sx,
