@@ -273,8 +273,8 @@ export class ApprovalModel {
             AND lc.status = 'active'
             AND lc.is_legacy = FALSE
             AND lc.is_authoritative = TRUE
-            AND lc.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
-        ) = 5
+            AND lc.component IN ('signature', 'secret_url')
+        ) = 2
         AND (
           SELECT COUNT(DISTINCT l.component)
           FROM layer5_login_verifications l
@@ -287,8 +287,8 @@ export class ApprovalModel {
             AND l.verified_at IS NOT NULL
             AND l.consumed_at IS NULL
             AND l.expires_at > NOW()
-            AND l.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
-        ) = 5
+            AND l.component IN ('signature', 'secret_url')
+        ) = 2
       RETURNING a.id, a.final_challenge_expires_at;
     `;
 
@@ -386,8 +386,8 @@ export class ApprovalModel {
               AND lc.status = 'active'
               AND lc.is_legacy = FALSE
               AND lc.is_authoritative = TRUE
-              AND lc.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
-          ) = 5
+              AND lc.component IN ('signature', 'secret_url')
+          ) = 2
           AND (
             SELECT COUNT(DISTINCT l.component)
             FROM layer5_login_verifications l
@@ -400,8 +400,8 @@ export class ApprovalModel {
               AND l.verified_at IS NOT NULL
               AND l.consumed_at IS NULL
               AND l.expires_at > NOW()
-              AND l.component IN ('left_eye', 'right_eye', 'left_palm', 'right_palm', 'signature')
-          ) = 5
+              AND l.component IN ('signature', 'secret_url')
+          ) = 2
           AND target.device_status = 'active'
           AND phone.device_status = 'active'
           AND target.key_algorithm = 'Ed25519'

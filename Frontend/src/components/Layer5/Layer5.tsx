@@ -1,61 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { apiRequest } from "../../utils/api";
-import {
-  captureEyeRegionCrop,
-  capturePalmRegionCrop,
-  captureSequentialFrames,
-  type SignaturePoint,
-} from "../../utils/layer5Features";
+import type { SignaturePoint } from "../../utils/layer5Features";
 
-export type Layer5ComponentName =
-  | "left_eye"
-  | "right_eye"
-  | "left_palm"
-  | "right_palm"
-  | "signature";
-
-const COMPONENTS: {
-  id: Layer5ComponentName;
-  label: string;
-  kind: "eye" | "palm" | "signature";
-  side?: "left" | "right";
-  algoLabel: string;
-}[] = [
-    {
-      id: "left_eye",
-      label: "1. Left Eye",
-      kind: "eye",
-      side: "left",
-      algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
-    },
-    {
-      id: "right_eye",
-      label: "2. Right Eye",
-      kind: "eye",
-      side: "right",
-      algoLabel: "Log-Gabor IrisCode + Periocular Gabor",
-    },
-    {
-      id: "left_palm",
-      label: "3. Left Palm",
-      kind: "palm",
-      side: "left",
-      algoLabel: "CompCode 6-Orientation 2D Gabor",
-    },
-    {
-      id: "right_palm",
-      label: "4. Right Palm",
-      kind: "palm",
-      side: "right",
-      algoLabel: "CompCode 6-Orientation 2D Gabor",
-    },
-    {
-      id: "signature",
-      label: "5. Signature",
-      kind: "signature",
-      algoLabel: "Multivariate Kinematic DTW",
-    },
-  ];
+export type Layer5ComponentName = "signature" | "secret_url";
+const COMPONENTS = [
+ {id:"signature",label:"1. Signature",kind:"signature",algoLabel:"Multivariate Kinematic DTW"},
+ {id:"secret_url",label:"2. Secret URL",kind:"secret_url",algoLabel:"HMAC-SHA256"},
+] as const;
 
 type Layer5Props = {
   mode: "signup" | "login";
@@ -109,22 +60,16 @@ export default function Layer5({
   const drawingRef = useRef(false);
 
   const [completed, setCompleted] = useState<Record<Layer5ComponentName, boolean>>({
-    left_eye: Boolean(initialEnrolled?.left_eye),
-    right_eye: Boolean(initialEnrolled?.right_eye),
-    left_palm: Boolean(initialEnrolled?.left_palm),
-    right_palm: Boolean(initialEnrolled?.right_palm),
     signature: Boolean(initialEnrolled?.signature),
+    secret_url: Boolean(initialEnrolled?.secret_url),
   });
 
   const firstPending =
-    COMPONENTS.find((c) => !completed[c.id])?.id ?? "left_eye";
+    COMPONENTS.find((c) => !completed[c.id])?.id ?? "signature";
   const [active, setActive] = useState<Layer5ComponentName>(firstPending);
 
-  const [cameraOn, setCameraOn] = useState(false);
-  const [eyeSamples, setEyeSamples] = useState<{ imageBase64: string; irisCenterRel: [number, number] }[]>([]);
-  const [palmSamples, setPalmSamples] = useState<string[]>([]);
-  const [palmSideConfirmed, setPalmSideConfirmed] = useState(false);
-
+  const [, setCameraOn] = useState(false);
+  const [secretUrl, setSecretUrl] = useState("");
   const [strokes, setStrokes] = useState<SignaturePoint[][]>([]);
   const [sigSamples, setSigSamples] = useState<SignaturePoint[][][]>([]);
   const [lastPointerType, setLastPointerType] = useState<string>("unknown");
@@ -160,18 +105,14 @@ export default function Layer5({
   }
 
   useEffect(() => {
-    setEyeSamples([]);
-    setPalmSamples([]);
-    setPalmSideConfirmed(false);
+    setSecretUrl("");
     setStrokes([]);
     setSigSamples([]);
     setChallengeToken("");
     setPromptText("");
     setRemainingAttempts(null);
     setError("");
-    if (activeMeta.kind === "signature") {
-      stopCamera();
-    }
+    stopCamera();
     clearCanvas();
   }, [active, activeMeta.kind]);
 
@@ -248,92 +189,14 @@ export default function Layer5({
     setBusy(true);
     try {
       if (mode === "signup") {
-        setStatus("All 5 Layer 5 biometric factors enrolled! Finalizing signup...");
+        setStatus("Both Layer 5 factors enrolled! Finalizing signup...");
         await onSignupComplete();
       } else {
-        setStatus("All 5 Layer 5 biometric factors verified on backend! Completing login...");
+        setStatus("Both Layer 5 factors verified on backend! Completing login...");
         await onLoginVerified();
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not finalize flow.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function startCamera() {
-    setError("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
-        audio: false,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      setCameraOn(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Webcam access failed.");
-    }
-  }
-
-  async function handleCameraAction() {
-    if (!videoRef.current || !cameraOn) {
-      setError("Start the camera first.");
-      return;
-    }
-    if (activeMeta.kind === "palm" && !palmSideConfirmed) {
-      setError(
-        `Confirm you are presenting your ${activeMeta.side?.toUpperCase()} palm (not the opposite hand).`
-      );
-      return;
-    }
-
-    setBusy(true);
-    setError("");
-    try {
-      if (activeMeta.kind === "eye" && activeMeta.side) {
-        if (mode === "signup") {
-          setStatus(`Capturing ${activeMeta.label} sample...`);
-          const crop = await captureEyeRegionCrop(videoRef.current, activeMeta.side);
-          const next = [...eyeSamples, crop];
-          setEyeSamples(next);
-          setStatus(`Captured ${activeMeta.label} sample ${next.length}/3.`);
-        } else {
-          setStatus(`Capturing 3 sequential live ${activeMeta.label} frames for verification & liveness...`);
-          const frames = await captureSequentialFrames(
-            () => captureEyeRegionCrop(videoRef.current!, activeMeta.side!),
-            3,
-            300
-          );
-          await submitLoginPayload({
-            images: frames.map((f) => f.imageBase64),
-            iris_centers: frames.map((f) => f.irisCenterRel),
-          });
-        }
-      } else if (activeMeta.kind === "palm" && activeMeta.side) {
-        if (mode === "signup") {
-          const crop = await capturePalmRegionCrop(videoRef.current, activeMeta.side);
-          const next = [...palmSamples, crop.imageBase64];
-          setPalmSamples(next);
-          setStatus(`Captured ${activeMeta.label} sample ${next.length}/3.`);
-        } else {
-          setStatus(`Capturing 3 sequential live ${activeMeta.label} frames for verification & liveness...`);
-          const frames = await captureSequentialFrames(
-            () => capturePalmRegionCrop(videoRef.current!, activeMeta.side!),
-            3,
-            320
-          );
-          await submitLoginPayload({
-            images: frames.map((f) => f.imageBase64),
-            handedness: activeMeta.side,
-          });
-        }
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Capture or verification failed.");
     } finally {
       setBusy(false);
     }
@@ -419,19 +282,10 @@ export default function Layer5({
     setError("");
     try {
       let body: Record<string, unknown> = {};
-      if (activeMeta.kind === "eye") {
-        if (eyeSamples.length < 3) throw new Error("Capture 3 eye samples first.");
-        body = {
-          images: eyeSamples.map((s) => s.imageBase64),
-          iris_centers: eyeSamples.map((s) => s.irisCenterRel),
-        };
-      } else if (activeMeta.kind === "palm" && activeMeta.side) {
-        if (palmSamples.length < 3) throw new Error("Capture 3 palm samples first.");
-        body = {
-          images: palmSamples,
-          handedness: activeMeta.side,
-        };
-      } else if (activeMeta.kind === "signature") {
+      if (activeMeta.kind === "secret_url") {
+        if (!secretUrl) throw new Error("Enter your secret URL.");
+        body = { secret_url: secretUrl };
+      } else {
         if (sigSamples.length < 3) throw new Error("Capture 3 signature samples first.");
         body = { samples: sigSamples };
       }
@@ -455,6 +309,7 @@ export default function Layer5({
           : "";
 
       setStatus(`Enrolled ${activeMeta.label}${pressureNote}.`);
+      if (active === "secret_url") setSecretUrl("");
       markDone(active, res.data.progress);
       await finishAllIfReady(res.data.all_complete);
     } catch (err) {
@@ -484,17 +339,12 @@ export default function Layer5({
     });
 
     setStatus(`Verified ${activeMeta.label}.`);
+    if (active === "secret_url") setSecretUrl("");
     markDone(active, res.data.progress);
     await finishAllIfReady(res.data.all_verified);
   }
 
   const doneCount = COMPONENTS.filter((c) => completed[c.id]).length;
-  const sampleCount =
-    activeMeta.kind === "eye"
-      ? eyeSamples.length
-      : activeMeta.kind === "palm"
-        ? palmSamples.length
-        : sigSamples.length;
 
   return (
     <main
@@ -512,7 +362,7 @@ export default function Layer5({
           ZERO<span style={{ color: "#F4FFF9" }}>KEY</span>
         </div>
         <p style={{ color: "#A6B8AD", fontSize: "12px" }}>
-          LAYER 05 / 05 · INDEPENDENT 5-FACTOR BIOMETRIC RECOGNITION ({doneCount}/5 COMPLETE)
+          LAYER 05 / 05 · SIGNATURE & SECRET URL VERIFICATION ({doneCount}/2 COMPLETE)
         </p>
       </header>
 
@@ -529,11 +379,7 @@ export default function Layer5({
             marginBottom: "18px",
           }}
         >
-          <strong>Validation notice:</strong> All 5 factors are extracted &amp; matched on the
-          backend Python <code>BiometricService</code> with AES-256-GCM AAD-bound templates and
-          multi-frame motion checks. Consumer RGB webcams lack 850nm NIR iris/palm-vein optics;
-          software liveness and baseline thresholds are <strong>not yet calibrated</strong> on
-          large multi-subject biometric datasets.
+          <strong>Security:</strong> Signature and secret URL are required. Never use a public or shared URL as a secret.
         </div>
 
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "20px" }}>
@@ -575,84 +421,15 @@ export default function Layer5({
           <p style={{ color: "#00E59B", fontSize: "14px" }}>{promptText}</p>
         )}
 
-        {(activeMeta.kind === "eye" || activeMeta.kind === "palm") && (
-          <div>
-            <div style={{ position: "relative", maxWidth: "480px", marginBottom: "14px" }}>
-              <video
-                ref={videoRef}
-                muted
-                playsInline
-                style={{
-                  width: "100%",
-                  borderRadius: "12px",
-                  border: "1px solid #28513E",
-                  background: "#050806",
-                }}
-              />
-              {cameraOn && activeMeta.kind === "palm" && (
-                <div
-                  style={{
-                    position: "absolute",
-                    left: "24%",
-                    top: "18%",
-                    width: "52%",
-                    height: "64%",
-                    border: "2px dashed #00E59B",
-                    borderRadius: "16px",
-                    pointerEvents: "none",
-                  }}
-                />
-              )}
-            </div>
-
-            {activeMeta.kind === "palm" && (
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "8px",
-                  fontSize: "12px",
-                  color: "#A6B8AD",
-                  marginBottom: "12px",
-                  cursor: "pointer",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={palmSideConfirmed}
-                  onChange={(e) => setPalmSideConfirmed(e.target.checked)}
-                />
-                I confirm I am presenting my{" "}
-                <strong style={{ color: "#F4FFF9" }}>
-                  {activeMeta.side?.toUpperCase()} PALM
-                </strong>{" "}
-                (open palm lines facing camera).
-              </label>
-            )}
-
-            <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-              {!cameraOn ? (
-                <button style={btnSecondary} onClick={startCamera} disabled={busy}>
-                  START CAMERA
-                </button>
-              ) : (
-                <>
-                  <button style={btnSecondary} onClick={handleCameraAction} disabled={busy}>
-                    {mode === "signup"
-                      ? `CAPTURE SAMPLE (${sampleCount}/3)`
-                      : "CAPTURE 3 LIVE FRAMES & VERIFY →"}
-                  </button>
-                  <button style={btnSecondary} onClick={stopCamera} disabled={busy}>
-                    STOP CAMERA
-                  </button>
-                </>
-              )}
-              {mode === "signup" && sampleCount >= 3 && (
-                <button style={btnPrimary} onClick={submitEnrollment} disabled={busy}>
-                  {busy ? "SAVING..." : `SAVE ${activeMeta.label.toUpperCase()} →`}
-                </button>
-              )}
-            </div>
+        {activeMeta.kind === "secret_url" && (
+          <div style={{display:"grid",gap:12}}>
+            <input type="password" autoComplete="off" spellCheck={false} value={secretUrl}
+              onChange={(e) => setSecretUrl(e.target.value)} placeholder="Enter secret HTTPS URL"
+              style={{padding:12,background:"#101A15",color:"white",border:"1px solid #28513E"}} />
+            <button style={btnPrimary} disabled={busy || !secretUrl}
+              onClick={() => mode === "signup" ? submitEnrollment() : submitLoginPayload({secret_url:secretUrl}).catch(e => setError(e instanceof Error ? e.message : "Verification failed"))}>
+              {busy ? "PROCESSING..." : mode === "signup" ? "SAVE SECRET URL" : "VERIFY SECRET URL"}
+            </button>
           </div>
         )}
 

@@ -10,13 +10,7 @@ import { SessionModel } from "../models/session.model";
 import { AuthEventModel } from "../models/auth-event.model";
 import { getLayer4Method, isTotpLayer4 } from "../utils/layer4-config";
 
-export const LAYER5_COMPONENTS = [
-  "left_eye",
-  "right_eye",
-  "left_palm",
-  "right_palm",
-  "signature",
-] as const;
+export const LAYER5_COMPONENTS = ["signature", "secret_url"] as const;
 
 export class EnrollmentController {
   /**
@@ -258,7 +252,7 @@ export class EnrollmentController {
       if ((l5Res.rows[0]?.cnt ?? 0) < LAYER5_COMPONENTS.length) {
         return res.status(409).json({
           success: false,
-          message: `Layer 5 requires all ${LAYER5_COMPONENTS.length} biometric factors enrolled (left_eye, right_eye, left_palm, right_palm, signature).`,
+          message: `Layer 5 requires signature and secret URL.`,
         });
       }
 

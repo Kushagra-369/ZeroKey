@@ -95,8 +95,8 @@ router.post(
   TotpController.verifyLogin
 );
 
-// Layer 5 — Five independent biometric factors verified by Python BiometricService:
-// left_eye, right_eye, left_palm, right_palm, signature.
+// Layer 5 — Signature biometric and secret URL verification.
+// Signature uses Python BiometricService; secret URL uses server-side HMAC-SHA256.
 router.post(
   "/layer5/enroll/:component",
   requireAuthOrFlowToken(["enrollment_flow", "layer5_enroll"]),

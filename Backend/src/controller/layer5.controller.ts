@@ -1,5 +1,5 @@
 import type { Request, Response } from "express";
-import { randomBytes, timingSafeEqual } from "crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "crypto";
 import { db } from "../database/connection";
 import { AuthEventModel } from "../models/auth-event.model";
 import {
@@ -22,37 +22,44 @@ const CHALLENGE_REGEX = /^[A-Za-z0-9_-]{43}$/;
 const SERVICE_TIMEOUT_MS = 20_000;
 
 const MODALITY_LABELS: Record<Layer5Component, string> = {
-  left_eye: "iris_ocular_rgb_daugman_loggabor",
-  right_eye: "iris_ocular_rgb_daugman_loggabor",
-  left_palm: "palmprint_rgb_compcode_gabor",
-  right_palm: "palmprint_rgb_compcode_gabor",
   signature: "dynamic_signature_multivariate_dtw",
+  secret_url: "secret_url_hmac_sha256",
 };
 
 const PROMPTS: Record<Layer5Component, string[]> = {
-  left_eye: [
-    "Look steadily at the camera with your LEFT eye centered and wide open in good lighting.",
-    "Hold still while 3 live frames of your LEFT eye are captured for texture and motion checks.",
-  ],
-  right_eye: [
-    "Look steadily at the camera with your RIGHT eye centered and wide open in good lighting.",
-    "Hold still while 3 live frames of your RIGHT eye are captured for texture and motion checks.",
-  ],
-  left_palm: [
-    "Hold your open LEFT palm flat and centered inside the guide box.",
-    "Present your LEFT palm facing the camera in even lighting with fingers slightly separated.",
-  ],
-  right_palm: [
-    "Hold your open RIGHT palm flat and centered inside the guide box.",
-    "Present your RIGHT palm facing the camera in even lighting with fingers slightly separated.",
-  ],
   signature: [
     "Draw your natural handwritten signature smoothly inside the pad.",
+  ],
+  secret_url: [
+    "Enter your secret URL.",
   ],
 };
 
 const LEGACY_DISABLED_MESSAGE =
-  "Legacy experimental Layer 5 factors (both_eyes_iris, normal_signature, custom_dynamic_pattern) are disabled. Re-enroll all 5 independent biometric factors: left_eye, right_eye, left_palm, right_palm, and signature.";
+  "Legacy experimental Layer 5 factors (both_eyes_iris, normal_signature, custom_dynamic_pattern) are disabled. Re-enroll signature and secret URL.";
+
+
+function secretUrlDigest(value: unknown, userId: string): string | null {
+  if (typeof value !== "string" || value.length > 2048 || value !== value.trim()) return null;
+  try {
+    const u = new URL(value);
+    if (u.protocol !== "https:" || u.username || u.password || u.hash) return null;
+    if ((u.pathname + u.search).length < 32 || u.pathname === "/") return null;
+    const key = process.env.LAYER5_ENCRYPTION_KEY;
+    if (!key || Buffer.from(key, "base64").length !== 32) throw new Error("Layer 5 key missing");
+    return createHmac("sha256", Buffer.from(key, "base64"))
+      .update("ZEROKey-SECRET-URL-v1\0").update(userId).update("\0").update(u.href).digest("hex");
+  } catch (e) { if (e instanceof Error && e.message === "Layer 5 key missing") throw e; return null; }
+}
+
+/**
+ * Internal 10-digit representation.
+ * Never used alone for authentication.
+ */
+function secretUrlInternal10(digest: string): string {
+  const value = BigInt("0x" + digest);
+  return (value % 10000000000n).toString().padStart(10, "0");
+}
 
 function fail(
   res: Response,
@@ -211,44 +218,21 @@ export class Layer5Controller {
       const body = req.body ?? {};
       let serviceResult: BiometricEnrollResult;
 
-      if (componentParam === "left_eye" || componentParam === "right_eye") {
-        const side = componentParam === "left_eye" ? "left" : "right";
-        const { images, iris_centers } = body;
-        if (!Array.isArray(images) || images.length < 3 || images.length > 6) {
-          return fail(res, 400, `${componentParam} enrollment requires 3–6 live image captures.`);
-        }
-        serviceResult = await callBiometricService<BiometricEnrollResult>("/v1/eye/enroll", {
-          side,
-          images,
-          iris_centers: Array.isArray(iris_centers) ? iris_centers : undefined,
-        });
-      } else if (componentParam === "left_palm" || componentParam === "right_palm") {
-        const side = componentParam === "left_palm" ? "left" : "right";
-        const { images, handedness } = body;
-        if (!Array.isArray(images) || images.length < 3 || images.length > 6) {
-          return fail(res, 400, `${componentParam} enrollment requires 3–6 live palm captures.`);
-        }
-        if (typeof handedness !== "string" || !handedness.trim()) {
-          return fail(
-            res,
-            400,
-            "Hand chirality (handedness: 'left' or 'right') is required to prevent left/right substitution."
-          );
-        }
-        serviceResult = await callBiometricService<BiometricEnrollResult>("/v1/palm/enroll", {
-          side,
-          handedness,
-          images,
-        });
+      if (componentParam === "secret_url") {
+        const digest = secretUrlDigest(body.secret_url, userId);
+        if (!digest) return fail(res, 400, "Use an HTTPS URL with a long private path or query.");
+        serviceResult = { success: true, algorithm_version: LAYER5_ALGORITHMS.secret_url,
+          validation_status: "validated", sample_count: 1, quality_score: 1,
+          sample_hashes: [],
+          template: {
+            digest,
+            internal10: secretUrlInternal10(digest)
+          } };
       } else {
-        // signature
         const { samples } = body;
-        if (!Array.isArray(samples) || samples.length < 3 || samples.length > 6) {
-          return fail(res, 400, "Signature enrollment requires 3–6 dynamic signature samples.");
-        }
-        serviceResult = await callBiometricService<BiometricEnrollResult>("/v1/signature/enroll", {
-          samples,
-        });
+        if (!Array.isArray(samples) || samples.length < 3 || samples.length > 6)
+          return fail(res, 400, "Signature enrollment requires 3–6 samples.");
+        serviceResult = await callBiometricService<BiometricEnrollResult>("/v1/signature/enroll", { samples });
       }
 
       if (
@@ -729,45 +713,19 @@ export class Layer5Controller {
       // Dispatch to Python BiometricService
       let verifyResult: BiometricVerifyResult;
       try {
-        if (componentParam === "left_eye" || componentParam === "right_eye") {
-          const side = componentParam === "left_eye" ? "left" : "right";
-          if (!Array.isArray(body.images) || body.images.length < 2 || body.images.length > 6) {
-            await client.query("ROLLBACK");
-            return fail(res, 400, "Provide 2–6 sequential live eye images for verification & liveness.");
-          }
-          verifyResult = await callBiometricService<BiometricVerifyResult>("/v1/eye/verify", {
-            side,
-            images: body.images,
-            iris_centers: Array.isArray(body.iris_centers) ? body.iris_centers : undefined,
-            template: storedTemplate,
-            used_sample_hashes: usedHashes,
-          });
-        } else if (componentParam === "left_palm" || componentParam === "right_palm") {
-          const side = componentParam === "left_palm" ? "left" : "right";
-          if (!Array.isArray(body.images) || body.images.length < 2 || body.images.length > 6) {
-            await client.query("ROLLBACK");
-            return fail(res, 400, "Provide 2–6 sequential live palm images for verification & liveness.");
-          }
-          if (typeof body.handedness !== "string" || !body.handedness.trim()) {
-            await client.query("ROLLBACK");
-            return fail(res, 400, "Hand chirality (handedness) is required.");
-          }
-          verifyResult = await callBiometricService<BiometricVerifyResult>("/v1/palm/verify", {
-            side,
-            handedness: body.handedness,
-            images: body.images,
-            template: storedTemplate,
-            used_sample_hashes: usedHashes,
-          });
+        if (componentParam === "secret_url") {
+          const digest = secretUrlDigest(body.secret_url, flow.userId);
+          const expected = typeof storedTemplate.digest === "string" ? Buffer.from(storedTemplate.digest, "hex") : null;
+          const actual = digest ? Buffer.from(digest, "hex") : Buffer.alloc(32);
+          verifyResult = { matched: Boolean(digest) && safeHashEqual(expected, actual),
+            quality_ok: Boolean(digest), liveness_ok: true, liveness_status: "not_applicable",
+            algorithm_version: LAYER5_ALGORITHMS.secret_url };
         } else {
           if (!Array.isArray(body.strokes) || body.strokes.length === 0) {
-            await client.query("ROLLBACK");
-            return fail(res, 400, "Signature stroke trajectory is required.");
+            await client.query("ROLLBACK"); return fail(res, 400, "Signature stroke trajectory is required.");
           }
           verifyResult = await callBiometricService<BiometricVerifyResult>("/v1/signature/verify", {
-            strokes: body.strokes,
-            template: storedTemplate,
-            used_sample_hashes: usedHashes,
+            strokes: body.strokes, template: storedTemplate, used_sample_hashes: usedHashes,
           });
         }
       } catch (err) {

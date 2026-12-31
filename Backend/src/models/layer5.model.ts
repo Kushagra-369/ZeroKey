@@ -3,14 +3,15 @@ import type { PoolClient } from "pg";
 import { db } from "../database/connection";
 
 export const LAYER5_COMPONENTS = [
+  "signature",
+  "secret_url",
+] as const;
+
+export const LEGACY_LAYER5_COMPONENTS = [
   "left_eye",
   "right_eye",
   "left_palm",
   "right_palm",
-  "signature",
-] as const;
-
-export const LEGACY_LAYER5_COMPONENTS = [
   "both_eyes_iris",
   "normal_signature",
   "custom_dynamic_pattern",
@@ -23,11 +24,8 @@ export const LAYER5_CHALLENGE_TTL_SECONDS = 180; // 3 minutes
 export const LAYER5_AAD_VERSION = "v2-aad-user-factor";
 
 export const LAYER5_ALGORITHMS: Record<Layer5Component, string> = {
-  left_eye: "daugman-loggabor-periocular-v2",
-  right_eye: "daugman-loggabor-periocular-v2",
-  left_palm: "compcode-ordinal-gabor-v1",
-  right_palm: "compcode-ordinal-gabor-v1",
   signature: "multivariate-dtw-kinematic-v1",
+  secret_url: "hmac-sha256-url-v1",
 };
 
 export function isLayer5Component(value: unknown): value is Layer5Component {
@@ -278,11 +276,8 @@ export class Layer5Model {
       }
     }
     return {
-      left_eye: valid.has("left_eye"),
-      right_eye: valid.has("right_eye"),
-      left_palm: valid.has("left_palm"),
-      right_palm: valid.has("right_palm"),
       signature: valid.has("signature"),
+      secret_url: valid.has("secret_url"),
     };
   }
 
@@ -561,11 +556,8 @@ export class Layer5Model {
       [approvalId]
     );
     const map: Record<Layer5Component, string> = {
-      left_eye: "pending",
-      right_eye: "pending",
-      left_palm: "pending",
-      right_palm: "pending",
       signature: "pending",
+      secret_url: "pending",
     };
     for (const row of res.rows) {
       if (isLayer5Component(row.component)) {
